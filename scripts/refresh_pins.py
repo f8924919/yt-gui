@@ -6,14 +6,17 @@ version / url / sha256 を更新する（docs/research/binary-supply-chain.md §
 
 - 検証に失敗した場合は例外で停止する（pins.json は書き換えない）。
 - danmaku2ass は git の SHA 固定（内容アドレス性）のため対象外。
-- BtbN（ffmpeg の win / linux）は最新の不変 `autobuild-*` タグへ再ピンする。
-  リリース一覧の解決は `refresh_pins()` が 1 回だけ行い、win / linux の両
-  refresher へ同一リリースを注入して同一タグ・同一バージョンに揃える（#272）。
-  再ピンは **ffmpeg のバージョンが変わっていなくても毎回行う**。BtbN は古い
-  `autobuild-*` タグを削除する（保持は直近約 2 週間の日次＋以前は月 1 本）ため、
-  週次で再ピンし続けないとピン URL が 404 になる。「バージョン不変なら再ピンしない」
-  最適化は入れてはならない（詳細は docs/build.md「再ピンは『ffmpeg のバージョンが
-  変わったとき』だけではない」）。
+- ffmpeg / ffprobe は、配布元から取得して確かめたら、このリポジトリの Release
+  （prerelease）にミラーし、`url` をミラーのアセット、`upstream_url` を配布元の URL に
+  する（#419）。ビルドはミラーだけから取得する。仕様は docs/build.md「同梱バイナリの
+  ミラー」。
+- 再ピンは配布元で版が変わったときだけ行う。BtbN（ffmpeg の win / linux）はタグの版
+  （`n9.1-7-gb19b76de55` の `n9.1`）で判断する。リリース一覧の解決と判断は
+  `refresh_pins()` が 1 回だけ行い、win / linux を同じタグ・同じ版に揃える（#272）。
+  ミラーした版は消えないので、BtbN が古い `autobuild-*` タグを消してもビルドは
+  壊れない（版が同じでも週次で再ピンしていた決まりは #419 でやめた）。
+- `--mirror-only` は、ミラーされていない・壊れたピンのミラーだけを行う（手元の
+  マシンからの初回の移行・復旧・人手の更新用。`gh` の認証を使う）。
 
 `scripts/` はパッケージではないため download_binaries を同ディレクトリから import する。
 """
@@ -23,11 +26,13 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from collections.abc import Callable
 from typing import Any
 
@@ -114,28 +119,581 @@ def _http_text(url: str, headers: dict | None = None) -> str:
     return text
 
 
+def _auth_headers(url: str) -> dict:
+    """GitHub API（api.github.com）にだけ `GH_TOKEN` を付ける（回数制限を避ける）。
+
+    配布元（evermeet など）やアセットの取得には付けない。
+    """
+    token = os.environ.get("GH_TOKEN")
+    if token and url.startswith("https://api.github.com/"):
+        return {"Authorization": f"Bearer {token}"}
+    return {}
+
+
 def _http_json(url: str, headers: dict | None = None) -> Any:
     # GitHub API はエンドポイントにより dict（単一リリース）/ list（リリース一覧）の
     # 双方を返すため戻り値は Any とし、呼び出し側で適切に扱う。
-    return json.loads(_http_text(url, {**_GH_HEADERS, **(headers or {})}))
+    return json.loads(
+        _http_text(url, {**_GH_HEADERS, **_auth_headers(url), **(headers or {})})
+    )
 
 
-def _hashes_of_url(url: str) -> tuple[str, int]:
-    """URL をダウンロードして (sha256, size) を返す。"""
-    fd, tmp = tempfile.mkstemp(prefix="pin-refresh-")
-    os.close(fd)
-    try:
-        req = urllib.request.Request(url, headers=_UA)
-        with urllib.request.urlopen(req, timeout=300) as resp, open(tmp, "wb") as f:
-            while chunk := resp.read(1 << 20):
-                f.write(chunk)
-        sha = hashlib.sha256()
-        with open(tmp, "rb") as f:
+def _fetch(url: str, dest: str, label: str) -> None:
+    """配布元から取得する。ビルドと同じリトライ（429 / 503 の Retry-After を含む）。"""
+    db._download_retrying(url, dest, label)
+
+
+def _fetch_file(url: str, workdir: str, label: str) -> tuple[str, str]:
+    """`url` を `workdir/<配布元のファイル名>` に取得し、`(パス, sha256)` を返す。"""
+    os.makedirs(workdir, exist_ok=True)
+    path = os.path.join(workdir, url.rsplit("/", 1)[-1])
+    _fetch(url, path, label)
+    return path, db._sha256_of(path)
+
+
+# --- ミラー（このリポジトリの Release。#419） -------------------------------
+# 仕様: docs/build.md「同梱バイナリのミラー」。
+
+_REPO = "f8924919/yt-gui"
+_MIRROR_URL_PREFIX = f"https://github.com/{_REPO}/releases/download/bin-ffmpeg-"
+# コンポーネントごとに残すミラーの数（公開日時の新しい順）
+_MIRROR_KEEP = 3
+_BTBN_VERSION_RE = r"n\d+\.\d+(?:\.\d+)?(?:-\d+-g[0-9a-f]+)?"
+_MAC_VERSION_RE = r"\d+(?:\.\d+)*"
+# コンポーネント名 → 版の形
+_MIRROR_COMPONENTS = {
+    "win": _BTBN_VERSION_RE,
+    "linux": _BTBN_VERSION_RE,
+    "mac-x86_64": _MAC_VERSION_RE,
+    "mac-arm64": _MAC_VERSION_RE,
+}
+_NO_ASSET = "アセットが無い"
+_ALERT_MIRROR = "ミラーのアセットに問題"
+_MIRROR_HINT = "手元で --mirror-only を実行して置き直す（docs/build.md の復旧の手順）"
+
+
+def _btbn_tag_version(token: str) -> str:
+    """BtbN の版のトークンからタグの版を取り出す（`n9.1-7-gxxxx` → `n9.1`）。"""
+    m = re.fullmatch(r"(n\d+\.\d+(?:\.\d+)?)(?:-\d+-g[0-9a-f]+)?", token)
+    if not m:
+        raise ValueError(f"BtbN の版の形ではない: {token!r}")
+    return m.group(1)
+
+
+def _content_id(shas: dict[str, str]) -> str:
+    """タグに入れる中身の識別子（8 桁）。
+
+    アセットが 1 つならその sha256 の先頭 8 桁、複数なら名前順につないだ sha256 の
+    sha256 の先頭 8 桁。
+    """
+    values = [shas[name].lower() for name in sorted(shas)]
+    if len(values) == 1:
+        return values[0][:8]
+    return hashlib.sha256("".join(values).encode("ascii")).hexdigest()[:8]
+
+
+def _parse_mirror_tag(tag: str) -> tuple[str, str, str] | None:
+    """`bin-ffmpeg-<コンポーネント>-<版>-<8 桁>` を分解する。形が違えば `None`。
+
+    コンポーネントは一覧の最長一致、版はコンポーネントごとの形に完全一致させる
+    （`win` と将来の `win-arm64` のような名前を取り違えない）。
+    """
+    for component in sorted(_MIRROR_COMPONENTS, key=len, reverse=True):
+        prefix = f"bin-ffmpeg-{component}-"
+        if tag.startswith(prefix):
+            m = re.fullmatch(
+                f"({_MIRROR_COMPONENTS[component]})-([0-9a-f]{{8}})",
+                tag[len(prefix) :],
+            )
+            return (component, m.group(1), m.group(2)) if m else None
+    return None
+
+
+def _mirror_tag(component: str, version: str, shas: dict[str, str]) -> str:
+    tag = f"bin-ffmpeg-{component}-{version}-{_content_id(shas)}"
+    if _parse_mirror_tag(tag) != (component, version, _content_id(shas)):
+        raise ValueError(f"ミラーのタグの形にならない: {tag}")
+    return tag
+
+
+def _mirror_url(tag: str, name: str) -> str:
+    return f"https://github.com/{_REPO}/releases/download/{tag}/{name}"
+
+
+def _tag_of_url(url: str) -> str | None:
+    """このリポジトリの Release のアセットの URL からタグを取り出す。"""
+    m = re.fullmatch(
+        r"https://github\.com/"
+        + re.escape(_REPO)
+        + r"/releases/download/([^/]+)/[^/]+",
+        url,
+    )
+    return m.group(1) if m else None
+
+
+def _is_mirror_url(url: str) -> bool:
+    tag = _tag_of_url(url)
+    return (
+        tag is not None
+        and url.startswith(_MIRROR_URL_PREFIX)
+        and _parse_mirror_tag(tag) is not None
+    )
+
+
+def _ffmpeg_source_url(component: str, version: str) -> str:
+    """その版の FFmpeg のソース（commit またはタグ）。"""
+    base = "https://github.com/FFmpeg/FFmpeg"
+    if component in ("win", "linux"):
+        m = re.fullmatch(r"n[\d.]+-\d+-g([0-9a-f]+)", version)
+        if m:
+            return f"{base}/commit/{m.group(1)}"
+        return f"{base}/tree/{version}"
+    return f"{base}/tree/n{version}"
+
+
+def _mirror_body(
+    component: str, version: str, upstream: dict[str, str], shas: dict[str, str]
+) -> str:
+    """ミラーの Release の本文（GPL・配布元・その版の対応ソース・sha256）。"""
+    lines = [
+        f"yt-gui のビルドが取得する ffmpeg / ffprobe（`{component}`・`{version}`）の"
+        "ミラーです。アプリのリリースではありません（#419。"
+        "docs/build.md「同梱バイナリのミラー」）。",
+        "",
+        "## ライセンス",
+        "",
+        "FFmpeg は GNU GPL で配布されています（このビルドは GPL の構成）。"
+        "配布物は配布元のファイルのまま置いています。",
+        "",
+        "## 配布元",
+        "",
+        *[f"- `{name}`: {upstream[name]}" for name in sorted(upstream)],
+        "",
+        "## 対応するソース",
+        "",
+        f"- FFmpeg のその版のソース: {_ffmpeg_source_url(component, version)}",
+    ]
+    if component in ("win", "linux"):
+        tags = sorted(
+            {
+                m.group(1)
+                for u in upstream.values()
+                if (m := re.search(r"/releases/download/(autobuild-[^/]+)/", u))
+            }
+        )
+        for tag in tags or [""]:
+            lines.append(
+                "- ビルドスクリプト（BtbN/FFmpeg-Builds）: "
+                + (
+                    f"https://github.com/BtbN/FFmpeg-Builds/tree/{tag}"
+                    if tag
+                    else "https://github.com/BtbN/FFmpeg-Builds"
+                )
+            )
+    elif component == "mac-x86_64":
+        lines.append("- 配布元が示すソースの案内: https://evermeet.cx/ffmpeg/")
+    else:
+        lines.append("- 配布元が示すソースの案内: https://www.osxexperts.net/")
+    lines += ["", "## sha256", ""]
+    lines += [f"- `{name}`: `{shas[name]}`" for name in sorted(shas)]
+    return "\n".join(lines) + "\n"
+
+
+def _one_line(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip()[:200]
+
+
+# Mirror.list がクラス内で組み込みの list を隠すので、型には別名を使う
+_Releases = list[dict]
+_Paths = list[str]
+
+
+class Mirror:
+    """ミラーの Release の読み書き（`gh`）。テストでは偽物に差し替える。
+
+    読むのは `gh api`、書くのは `gh release`。`releases/tags/<tag>` の 404 は
+    「無い」（`None`）、それ以外の失敗は例外にする。
+    """
+
+    def __init__(self, runner: Callable[..., Any] = subprocess.run) -> None:
+        self.runner = runner
+
+    def _gh(self, *args: str) -> Any:
+        return self.runner(
+            ["gh", *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+
+    def _run(self, what: str, *args: str) -> Any:
+        proc = self._gh(*args)
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"{what} に失敗（gh の終了コード {proc.returncode}: "
+                f"{_one_line(proc.stderr)}）"
+            )
+        return proc
+
+    def get(self, tag: str) -> dict | None:
+        proc = self._gh("api", f"repos/{_REPO}/releases/tags/{tag}")
+        if proc.returncode != 0:
+            # 実物の 404: 標準エラーに `gh: Not Found (HTTP 404)`（gh 2.104.0）
+            if "(HTTP 404)" in (proc.stderr or ""):
+                return None
+            raise RuntimeError(
+                f"Release {tag} の取得に失敗（{_one_line(proc.stderr)}）"
+            )
+        release: dict = json.loads(proc.stdout)
+        return release
+
+    def list(self) -> _Releases:
+        proc = self._run(
+            "Release の一覧の取得",
+            "api",
+            "--paginate",
+            f"repos/{_REPO}/releases?per_page=100",
+            "--jq",
+            ".[] | {tag_name, prerelease, draft, published_at}",
+        )
+        return [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+
+    def create(self, tag: str, title: str, body_file: str) -> None:
+        # アセットなしで作り、upload で足す（下書きを経由させない）
+        self._run(
+            f"Release {tag} の作成",
+            "release",
+            "create",
+            tag,
+            "--repo",
+            _REPO,
+            "--target",
+            "main",
+            "--title",
+            title,
+            "--notes-file",
+            body_file,
+            "--prerelease",
+        )
+
+    def upload(self, tag: str, files: _Paths) -> None:
+        # --clobber は使わない（既にあるアセットを黙って置き換えない）
+        self._run(
+            f"Release {tag} へのアップロード",
+            "release",
+            "upload",
+            tag,
+            *files,
+            "--repo",
+            _REPO,
+        )
+
+    def delete_asset(self, tag: str, name: str) -> None:
+        self._run(
+            f"Release {tag} のアセット {name} の削除",
+            "release",
+            "delete-asset",
+            tag,
+            name,
+            "--repo",
+            _REPO,
+            "--yes",
+        )
+
+    def delete(self, tag: str) -> None:
+        self._run(
+            f"Release {tag} の削除",
+            "release",
+            "delete",
+            tag,
+            "--repo",
+            _REPO,
+            "--cleanup-tag",
+            "--yes",
+        )
+
+    def main_pins(self) -> dict:
+        proc = self._run(
+            "main の pins.json の取得",
+            "api",
+            f"repos/{_REPO}/contents/bin/pins.json?ref=main",
+            "-H",
+            "Accept: application/vnd.github.raw+json",
+        )
+        pins: dict = json.loads(proc.stdout)
+        return pins
+
+
+def _asset_problem(release: dict | None, name: str, sha: str | None) -> str | None:
+    """アセットの問題を返す（無ければ `None`）。
+
+    `sha` が `None` なら digest は見ない（arm64 の台帳は展開後の値のため）。
+    """
+    if release is None:
+        return "Release が無い"
+    asset = next((a for a in release.get("assets", []) if a.get("name") == name), None)
+    if asset is None:
+        return _NO_ASSET
+    state = str(asset.get("state"))
+    if state != "uploaded":
+        return f"state が {re.sub(r'[^a-z_]', '', state)[:20]}"
+    if sha is not None and str(asset.get("digest") or "").lower() != (
+        f"sha256:{sha.lower()}"
+    ):
+        return "digest が台帳の sha256 と合わない"
+    return None
+
+
+def _ensure_mirrored(
+    mirror: Any,
+    component: str,
+    version: str,
+    files: list[tuple[str, str]],
+    upstream: dict[str, str],
+    *,
+    repair: bool = False,
+) -> dict[str, str]:
+    """`files`（パスと sha256）をミラーに置き、アセット名 → ミラーの URL を返す。
+
+    Release が無ければ prerelease で作る。アセットが既にあれば置き直さず、digest が
+    sha256 と合うことだけ確かめる。壊れていれば失敗する（`repair` のときだけ、
+    そのアセットを消して置き直す）。置いた後は読み直して確かめる。
+    """
+    shas = {os.path.basename(p): s.lower() for p, s in files}
+    tag = _mirror_tag(component, version, shas)
+    release = mirror.get(tag)
+    if release is None:
+        if any(r.get("tag_name") == tag for r in mirror.list()):
+            raise RuntimeError(
+                f"{tag}: 同じタグの下書きがある。手で確かめて消してから実行し直す"
+            )
+        with tempfile.TemporaryDirectory(prefix="pin-mirror-") as d:
+            body = os.path.join(d, "body.md")
+            with open(body, "w", encoding="utf-8", newline="\n") as f:
+                f.write(_mirror_body(component, version, upstream, shas))
+            mirror.create(
+                tag, f"ffmpeg {component} {version}（ビルド用のミラー）", body
+            )
+        release = {"assets": []}
+    to_upload = []
+    for path, sha in files:
+        name = os.path.basename(path)
+        problem = _asset_problem(release, name, sha)
+        if problem is None:
+            continue
+        if problem != _NO_ASSET:
+            if not repair:
+                raise RuntimeError(f"{tag}/{name}: {problem}。{_MIRROR_HINT}")
+            mirror.delete_asset(tag, name)
+        to_upload.append(path)
+    if to_upload:
+        mirror.upload(tag, to_upload)
+        after = mirror.get(tag)
+        for path, sha in files:
+            problem = _asset_problem(after, os.path.basename(path), sha)
+            if problem is not None:
+                raise RuntimeError(
+                    f"{tag}/{os.path.basename(path)}: 置いた後に{problem}"
+                )
+    return {name: _mirror_url(tag, name) for name in shas}
+
+
+def _mirror_groups(pins: dict) -> list[tuple[str, str, list[tuple[str, dict]]]]:
+    """ピンをミラーの単位（コンポーネント）に分ける。
+
+    `(コンポーネント, 版, [(表示名, url と sha256 を持つエントリ)])` のリスト。
+    エントリは pins の中の dict そのもの（書き換えると pins に反映される）。
+    """
+    groups = []
+    win = pins.get("ffmpeg-win")
+    if isinstance(win, dict) and "url" in win:
+        groups.append(("win", str(win.get("version")), [("ffmpeg-win", win)]))
+    linux = pins.get("ffmpeg-linux")
+    if isinstance(linux, dict) and linux.get("assets"):
+        entries = [
+            (f"ffmpeg-linux {arch}", e)
+            for arch, e in linux["assets"].items()
+            if isinstance(e, dict) and "url" in e
+        ]
+        if entries:
+            groups.append(("linux", str(linux.get("version")), entries))
+    mac = pins.get("ffmpeg-mac")
+    for arch in ("x86_64", "arm64"):
+        pin = mac.get(arch) if isinstance(mac, dict) else None
+        if not isinstance(pin, dict):
+            continue
+        entries = [
+            (f"ffmpeg-mac {arch} {tool}", pin[tool])
+            for tool in ("ffmpeg", "ffprobe")
+            if isinstance(pin.get(tool), dict) and "url" in pin[tool]
+        ]
+        if entries:
+            groups.append((f"mac-{arch}", str(pin.get("version")), entries))
+    return groups
+
+
+def _mirror_tags_in(pins: dict) -> set[str]:
+    """pins が指すミラーのタグ。"""
+    return {
+        tag
+        for _c, _v, entries in _mirror_groups(pins)
+        for _label, entry in entries
+        if _is_mirror_url(str(entry["url"])) and (tag := _tag_of_url(entry["url"]))
+    }
+
+
+def _binary_sha_in_zip(path: str, tool: str) -> str:
+    """zip の中のツールの実体の sha256（arm64 の台帳は展開後の値）。"""
+    with zipfile.ZipFile(path) as z:
+        names = [n for n in z.namelist() if db._is_tool_entry(n, tool)]
+        if len(names) != 1:
+            raise RuntimeError(f"zip に {tool} の実体が {len(names)} 件")
+        h = hashlib.sha256()
+        with z.open(names[0]) as f:
             for chunk in iter(lambda: f.read(1 << 20), b""):
-                sha.update(chunk)
-        return sha.hexdigest(), os.path.getsize(tmp)
-    finally:
-        os.remove(tmp)
+                h.update(chunk)
+    return h.hexdigest()
+
+
+def mirror_unmirrored(
+    pins: dict, mirror: Any, workdir: str, *, repair: bool = False
+) -> tuple[dict, list[str]]:
+    """ミラーされていない（mac）・ミラーが無い / 壊れている（全部）ピンをミラーする。
+
+    配布元（`upstream_url`、無ければ `url`）から取得し、台帳の sha256 と照合してから
+    （arm64 は展開後のバイナリ）置く。BtbN でミラーされていないピンは
+    `refresh_pins()` が最新の autobuild から取り直すので、ここでは扱わない。
+    書き換えた pins の写しと、変更の説明を返す。
+    """
+    new = json.loads(json.dumps(pins))
+    changes = []
+    for component, version, entries in _mirror_groups(new):
+        mirrored = [_is_mirror_url(str(e["url"])) for _label, e in entries]
+        if component in ("win", "linux") and not all(mirrored):
+            continue
+        needs = not all(mirrored)
+        if not needs:
+            cache: dict[str, dict | None] = {}
+            for _label, e in entries:
+                tag = _tag_of_url(e["url"])
+                assert tag is not None
+                if tag not in cache:
+                    cache[tag] = mirror.get(tag)
+                sha = None if component == "mac-arm64" else e.get("sha256")
+                if _asset_problem(cache[tag], e["url"].rsplit("/", 1)[-1], sha):
+                    needs = True
+        if not needs:
+            continue
+        files = []
+        upstream = {}
+        for label, e in entries:
+            src = e.get("upstream_url") or e["url"]
+            if _is_mirror_url(src):
+                raise RuntimeError(f"{label}: 配布元の URL（upstream_url）が無い")
+            path, sha = _fetch_file(src, os.path.join(workdir, component), label)
+            if component == "mac-arm64":
+                tool = label.rsplit(" ", 1)[-1]
+                actual = _binary_sha_in_zip(path, tool)
+            else:
+                actual = sha
+            if actual.lower() != str(e.get("sha256")).lower():
+                raise RuntimeError(
+                    f"{label}: 配布元の取得物が台帳の sha256 と合わない"
+                    f"（台帳 {e.get('sha256')} / 取得 {actual}）。ミラーしない"
+                )
+            files.append((path, sha))
+            upstream[os.path.basename(path)] = src
+        urls = _ensure_mirrored(
+            mirror, component, version, files, upstream, repair=repair
+        )
+        changed = False
+        for (_label, e), (path, _sha) in zip(entries, files, strict=True):
+            src = upstream[os.path.basename(path)]
+            url = urls[os.path.basename(path)]
+            changed = changed or e["url"] != url or e.get("upstream_url") != src
+            e["url"] = url
+            e["upstream_url"] = src
+        if changed:
+            tag = _tag_of_url(next(iter(urls.values())))
+            changes.append(
+                f"{component} {version}: ミラーした（{tag}。台帳の sha256 と照合）"
+            )
+    return new, changes
+
+
+def check_mirrors(pins: dict, mirror: Any) -> list[str]:
+    """pins が指すミラーのアセットの有無・state・digest を確かめ、警告を返す。
+
+    arm64 の台帳は展開後の値なので digest は比べない。ミラーでないピンは
+    `mirror_unmirrored()` が扱うので見ない。例外は型名だけの警告に変える。
+    """
+    alerts = []
+    cache: dict[str, Any] = {}
+    for component, _version, entries in _mirror_groups(pins):
+        for label, e in entries:
+            url = str(e["url"])
+            if not _is_mirror_url(url):
+                continue
+            tag = _tag_of_url(url)
+            assert tag is not None
+            name = url.rsplit("/", 1)[-1]
+            try:
+                if tag not in cache:
+                    cache[tag] = mirror.get(tag)
+                sha = None if component == "mac-arm64" else str(e.get("sha256"))
+                problem = _asset_problem(cache[tag], name, sha)
+            except Exception as exc:
+                problem = f"点検できなかった（{type(exc).__name__}）"
+            if problem:
+                alerts.append(
+                    f"{_ALERT_MIRROR}: {label} の {name}（{tag}）: {problem}。"
+                    f"{_MIRROR_HINT}"
+                )
+    return alerts
+
+
+def _select_prunable(releases: list[dict], keep: int, protected: set[str]) -> list[str]:
+    """消してよいミラーのタグ（コンポーネントごとに新しい順に `keep` 個を残す）。
+
+    対象は prerelease で下書きでない、タグがミラーの形に完全に一致するものだけ。
+    `protected`（pins が指すタグ）は数にかかわらず残す。
+    """
+    by_component: dict[str, list[dict]] = {}
+    for r in releases:
+        if not r.get("prerelease") or r.get("draft"):
+            continue
+        parsed = _parse_mirror_tag(str(r.get("tag_name", "")))
+        if parsed is None:
+            continue
+        by_component.setdefault(parsed[0], []).append(r)
+    out = []
+    for rels in by_component.values():
+        rels.sort(key=lambda r: str(r.get("published_at") or ""), reverse=True)
+        out += [r["tag_name"] for r in rels[keep:] if r["tag_name"] not in protected]
+    return out
+
+
+def prune_old_mirrors(mirror: Any, pins: dict, keep: int = _MIRROR_KEEP) -> list[str]:
+    """古いミラーの Release とタグを消す。失敗は警告（文字列）にして返す。
+
+    書き換え後の pins と main の pins が指すタグは残す。一覧や main の pins を
+    読めなければ何も消さない。
+    """
+    try:
+        releases = mirror.list()
+        protected = _mirror_tags_in(pins) | _mirror_tags_in(mirror.main_pins())
+        targets = _select_prunable(releases, keep, protected)
+    except Exception as exc:
+        return [f"古いミラーの削除をやめた（{type(exc).__name__}）"]
+    warnings = []
+    for tag in targets:
+        try:
+            mirror.delete(tag)
+            print(f"[prune] 古いミラー {tag} を消しました")
+        except Exception as exc:
+            warnings.append(f"古いミラー {tag} を消せなかった（{type(exc).__name__}）")
+    return warnings
 
 
 # --- コンポーネント別リフレッシュ -----------------------------------------
@@ -160,27 +718,33 @@ def refresh_deno(old: dict) -> tuple[dict, str]:
     return new, f"deno: {old['version']} → {tag}（上流 .sha256sum と照合）"
 
 
-def refresh_ffmpeg_win(old: dict, release: dict) -> tuple[dict, str]:
-    # `releases/latest`（ローリング）ではなく、不変な `autobuild-*` タグの最新
-    # リリースへ再ピンする（#72）。release は refresh_pins() が 1 回だけ解決した
-    # 共有リリース（linux と同一タグ・同一バージョンに揃えるため。#272）。
-    # version が old と同じでも再ピンする（上流が古いタグを消すため。冒頭 docstring）。
+def refresh_ffmpeg_win(
+    old: dict, release: dict, mirror: Any, workdir: str
+) -> tuple[dict, str]:
+    # 不変な `autobuild-*` タグの最新リリースから取り直してミラーする（#72・#419）。
+    # release は refresh_pins() が 1 回だけ解決した共有リリース（linux と同一タグ・
+    # 同一バージョンに揃えるため。#272）。取り直すかの判断は refresh_pins() が行う。
     version, url = _select_btbn_versioned_asset(
         release.get("assets", []), "win64-gpl", "zip"
     )
-    sha, _size = _hashes_of_url(url)
+    path, sha = _fetch_file(url, os.path.join(workdir, "win"), "ffmpeg-win")
+    name = os.path.basename(path)
+    urls = _ensure_mirrored(mirror, "win", version, [(path, sha)], {name: url})
     new = dict(old)
     new["version"] = version
-    new["url"] = url
+    new["url"] = urls[name]
+    new["upstream_url"] = url
     new["sha256"] = sha
-    note = f"（不変タグ {release['tag_name']} のアセットを取得し sha256 算出）"
-    if version == old["version"] and sha == old["sha256"]:
-        return new, f"ffmpeg-win: {version}（変更なし）"
-    return new, f"ffmpeg-win: {old['version']} → {version} {note}"
+    return new, (
+        f"ffmpeg-win: {old.get('version')} → {version}"
+        f"（不変タグ {release['tag_name']} のアセットを取得し sha256 算出・"
+        f"ミラー {_tag_of_url(urls[name])}）"
+    )
 
 
-def refresh_ffmpeg_mac(old: dict) -> tuple[dict, str]:
-    # x86_64 は evermeet.cx の info API で自動追従する。arm64（osxexperts.net）は
+def refresh_ffmpeg_mac(old: dict, mirror: Any, workdir: str) -> tuple[dict, str]:
+    # x86_64 は evermeet.cx の info API の版が変わったときだけ取得してミラーする。
+    # 版が同じなら取得せず、ピンも書き換えない（#419）。arm64（osxexperts.net）は
     # API も署名サイドカーも無く、公開値はページ HTML 上の展開後バイナリ sha256 の
     # ため自動スクレイピングはせず、更新はページの公開値を人手で確認する運用とする
     # （docs/research/binary-supply-chain.md §5）。ここでは arm64 を現状維持する。
@@ -188,36 +752,59 @@ def refresh_ffmpeg_mac(old: dict) -> tuple[dict, str]:
     # 「macOS arm64 のピンの古さの検知」）。
     new = dict(old)
     old_x86 = old["x86_64"]
-    x86 = dict(old_x86)
-    changed = False
-    detail = []
-    for tool in ("ffmpeg", "ffprobe"):
-        info = _http_json(f"https://evermeet.cx/ffmpeg/info/{tool}/release")
-        version = info["version"]
-        entry = info["download"]["zip"]
-        url = entry["url"]
-        x86["version"] = version
-        x86[tool] = dict(old_x86[tool])
-        x86[tool]["url"] = url
-        if version != old_x86["version"] or old_x86[tool].get("sha256") is None:
-            sha, size = _hashes_of_url(url)
-            x86[tool]["sha256"] = sha
-            ok = size == entry.get("size")
-            detail.append(
-                f"{tool} {version}（sig: {'有' if entry.get('sig') else '無'} / "
-                f"info size 一致: {'OK' if ok else 'NG'}）"
-            )
-            changed = changed or x86[tool]["sha256"] != old_x86[tool].get("sha256")
-    new["x86_64"] = x86
+    infos = {
+        tool: _http_json(f"https://evermeet.cx/ffmpeg/info/{tool}/release")
+        for tool in ("ffmpeg", "ffprobe")
+    }
+    versions = {tool: str(info["version"]) for tool, info in infos.items()}
+    if versions["ffmpeg"] != versions["ffprobe"]:
+        raise RuntimeError(
+            f"ffmpeg-mac: evermeet の ffmpeg と ffprobe の版が違う（{versions}）"
+        )
+    version = versions["ffmpeg"]
     arm_version = old["arm64"]["version"]
     arm_note = f"arm64={arm_version}（osxexperts.net・手動更新）"
-    if not _same_version(x86["version"], arm_version):
+    if not _same_version(version, arm_version):
         # 版の差は判定に使わない（osxexperts の追従待ちの間は正当にずれる。#412）
         arm_note += "（x86_64 と版が異なる: osxexperts の追従待ちの可能性）"
-    if not changed:
-        return new, f"ffmpeg-mac: x86_64={old_x86['version']}（変更なし） / {arm_note}"
+    need = version != old_x86.get("version") or any(
+        not old_x86.get(tool, {}).get("sha256") for tool in ("ffmpeg", "ffprobe")
+    )
+    if not need:
+        return (
+            new,
+            f"ffmpeg-mac: x86_64={old_x86.get('version')}（変更なし） / {arm_note}",
+        )
+    files = []
+    upstream = {}
+    detail = []
+    for tool, info in infos.items():
+        entry = info["download"]["zip"]
+        url = entry["url"]
+        path, sha = _fetch_file(
+            url, os.path.join(workdir, "mac-x86_64"), f"ffmpeg-mac x86_64 {tool}"
+        )
+        files.append((path, sha))
+        upstream[os.path.basename(path)] = url
+        ok = os.path.getsize(path) == entry.get("size")
+        detail.append(
+            f"{tool} {version}（sig: {'有' if entry.get('sig') else '無'} / "
+            f"info size 一致: {'OK' if ok else 'NG'}）"
+        )
+    urls = _ensure_mirrored(mirror, "mac-x86_64", version, files, upstream)
+    x86 = dict(old_x86)
+    x86["version"] = version
+    for tool, (path, sha) in zip(infos, files, strict=True):
+        name = os.path.basename(path)
+        x86[tool] = {
+            **old_x86.get(tool, {}),
+            "url": urls[name],
+            "upstream_url": upstream[name],
+            "sha256": sha,
+        }
+    new["x86_64"] = x86
     return new, (
-        f"ffmpeg-mac: x86_64 {old_x86['version']} → {x86['version']}"
+        f"ffmpeg-mac: x86_64 {old_x86.get('version')} → {version}"
         f"（TOFU: 別経路確認推奨） " + " / ".join(detail) + f" / {arm_note}"
     )
 
@@ -226,11 +813,12 @@ def refresh_ffmpeg_mac(old: dict) -> tuple[dict, str]:
 _BTBN_LINUX_VARIANTS = {"amd64": "linux64-gpl", "arm64": "linuxarm64-gpl"}
 
 
-def refresh_ffmpeg_linux(old: dict, release: dict) -> tuple[dict, str]:
-    # win と同じ不変 `autobuild-*` タグへの再ピン方式（#272。バージョン不変でも
-    # 再ピンする理由は冒頭 docstring）。release は
-    # refresh_pins() が 1 回だけ解決した共有リリース（win と同一タグ保証）。
-    # 旧 johnvansickle の `.md5` 照合は取得元廃止に伴い撤去。
+def refresh_ffmpeg_linux(
+    old: dict, release: dict, mirror: Any, workdir: str
+) -> tuple[dict, str]:
+    # win と同じ不変 `autobuild-*` タグから取り直し、amd64 / arm64 を 1 つの Release に
+    # ミラーする（#272・#419）。release は refresh_pins() が 1 回だけ解決した共有
+    # リリース（win と同一タグ保証）。
     assets = release.get("assets", [])
     selected = {
         arch: _select_btbn_versioned_asset(assets, variant, "tar.xz")
@@ -243,19 +831,35 @@ def refresh_ffmpeg_linux(old: dict, release: dict) -> tuple[dict, str]:
             f"タグ {release.get('tag_name')} のアセットを確認してください。"
         )
     version = versions["amd64"]
+    files = {}
+    for arch, (_version, url) in selected.items():
+        files[arch] = (
+            *_fetch_file(url, os.path.join(workdir, "linux"), f"ffmpeg-linux {arch}"),
+            url,
+        )
+    urls = _ensure_mirrored(
+        mirror,
+        "linux",
+        version,
+        [(path, sha) for path, sha, _url in files.values()],
+        {os.path.basename(path): url for path, _sha, url in files.values()},
+    )
     new = dict(old)
     new["version"] = version
     new["assets"] = {}
-    changed = False
-    for arch, (_version, url) in selected.items():
-        sha, _size = _hashes_of_url(url)
-        new["assets"][arch] = {"url": url, "sha256": sha}
-        old_entry = old.get("assets", {}).get(arch, {})
-        changed = changed or sha != old_entry.get("sha256")
-    note = f"（不変タグ {release['tag_name']} のアセットを取得し sha256 算出）"
-    if version == old.get("version") and not changed:
-        return new, f"ffmpeg-linux: {version}（変更なし）"
-    return new, f"ffmpeg-linux: {old.get('version')} → {version} {note}"
+    for arch, (path, sha, url) in files.items():
+        new["assets"][arch] = {
+            **old.get("assets", {}).get(arch, {}),
+            "url": urls[os.path.basename(path)],
+            "upstream_url": url,
+            "sha256": sha,
+        }
+    tag = _tag_of_url(next(iter(urls.values())))
+    return new, (
+        f"ffmpeg-linux: {old.get('version')} → {version}"
+        f"（不変タグ {release['tag_name']} のアセットを取得し sha256 算出・"
+        f"ミラー {tag}）"
+    )
 
 
 # --- macOS arm64（osxexperts.net）のピンの古さの検査（#412） -----------------
@@ -438,7 +1042,9 @@ def check_ffmpeg_mac_arm64(
         lowered = html.lower()
         for tool in _ARM64_TOOLS:
             page_version, page_url = page[tool]
-            pin_url = arm_pin[tool]["url"]
+            # ミラー後の `url` はこのリポジトリのアセットなので、配布元の URL は
+            # `upstream_url` で比べる（#419）
+            pin_url = arm_pin[tool].get("upstream_url") or arm_pin[tool]["url"]
             pin_sha = str(arm_pin[tool]["sha256"]).lower()
             if not _same_version(page_version, pin_version):
                 alerts.append(
@@ -477,57 +1083,146 @@ def _write_alerts(path: str, alerts: list[str]) -> None:
             f.write(re.sub(r"[\r\n]+", " ", alert) + "\n")
 
 
-# 値のシグネチャは fn(old) または fn(old, release)（BtbN 系のみ）の 2 種のため
-# Callable[..., ...] で受ける。呼び分けは refresh_pins() が _BTBN_KEYS で行う。
-_REFRESHERS: dict[str, Callable[..., tuple[dict, str]]] = {
-    "deno": refresh_deno,
-    "ffmpeg-win": refresh_ffmpeg_win,
-    "ffmpeg-mac": refresh_ffmpeg_mac,
-    "ffmpeg-linux": refresh_ffmpeg_linux,
-}
-
-# BtbN 共有リリースを注入する refresher（win / linux の同一タグ保証。#272）
-_BTBN_KEYS = frozenset({"ffmpeg-win", "ffmpeg-linux"})
 _BTBN_RELEASES_URL = (
     "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases?per_page=20"
 )
 
 
-def refresh_pins(pins: dict) -> tuple[dict, list[str], list[str]]:
+def _btbn_mirror_reason(win: dict, linux: dict, force: bool) -> str | None:
+    """版を見ずに取り直す理由（`--force-btbn`・ミラーされていない）。"""
+    if force:
+        return "--force-btbn"
+    entries = [win, *linux.get("assets", {}).values()]
+    if len(entries) < 3 or not all(_is_mirror_url(str(e.get("url"))) for e in entries):
+        return "ミラーされていない"
+    return None
+
+
+def _btbn_version_reason(win: dict, linux: dict, latest: str) -> str | None:
+    """タグの版が win / linux のどちらかと違えば、その説明を返す。"""
+    latest_tv = _btbn_tag_version(latest)
+    for key, pin in (("ffmpeg-win", win), ("ffmpeg-linux", linux)):
+        try:
+            tv = _btbn_tag_version(str(pin.get("version")))
+        except ValueError:
+            return f"{key} の版の形が違う"
+        if tv != latest_tv:
+            return f"タグの版が {tv} → {latest_tv}"
+    return None
+
+
+def _refresh_btbn(
+    pins: dict, mirror: Any, workdir: str, *, force: bool, mirror_only: bool
+) -> tuple[dict, dict, str, str]:
+    """BtbN（win / linux）を取り直すかを 1 回だけ判断し、取り直すなら両方を揃える。"""
+    win, linux = pins["ffmpeg-win"], pins["ffmpeg-linux"]
+    reason = _btbn_mirror_reason(win, linux, force)
+    if reason is None and mirror_only:
+        return (
+            win,
+            linux,
+            f"ffmpeg-win: {win.get('version')}（変更なし）",
+            f"ffmpeg-linux: {linux.get('version')}（変更なし）",
+        )
+    release = _select_latest_autobuild(_http_json(_BTBN_RELEASES_URL))
+    if reason is None:
+        latest, _url = _select_btbn_versioned_asset(
+            release.get("assets", []), "win64-gpl", "zip"
+        )
+        reason = _btbn_version_reason(win, linux, latest)
+    if reason is None:
+        return (
+            win,
+            linux,
+            f"ffmpeg-win: {win.get('version')}（変更なし・タグの版が同じ）",
+            f"ffmpeg-linux: {linux.get('version')}（変更なし・タグの版が同じ）",
+        )
+    # 取得とミラーの前に、win と linux（amd64 / arm64）の版が揃うことを確かめる
+    # （揃わないのに win だけミラーしてから止まらないように）
+    assets = release.get("assets", [])
+    selected = [_select_btbn_versioned_asset(assets, "win64-gpl", "zip")[0]]
+    selected += [
+        _select_btbn_versioned_asset(assets, variant, "tar.xz")[0]
+        for variant in _BTBN_LINUX_VARIANTS.values()
+    ]
+    if len(set(selected)) != 1:
+        raise RuntimeError(
+            f"BtbN のタグ {release.get('tag_name')} で win / linux の版が揃わない"
+            f"（{selected}）"
+        )
+    new_win, s_win = refresh_ffmpeg_win(win, release, mirror, workdir)
+    new_linux, s_linux = refresh_ffmpeg_linux(linux, release, mirror, workdir)
+    if new_win["version"] != new_linux["version"]:
+        raise RuntimeError(
+            f"ffmpeg-win（{new_win['version']}）と ffmpeg-linux"
+            f"（{new_linux['version']}）の版が揃わない"
+        )
+    return new_win, new_linux, f"{s_win}（{reason}）", f"{s_linux}（{reason}）"
+
+
+def refresh_pins(
+    pins: dict,
+    mirror: Any,
+    workdir: str,
+    *,
+    force_btbn: bool = False,
+    mirror_only: bool = False,
+) -> tuple[dict, list[str], list[str]]:
     """pins を更新した新 dict と、(変更サマリ, 全コンポーネントの状況) を返す。
 
-    BtbN の autobuild リリースはここで 1 回だけ解決し、win / linux の refresher へ
-    同一リリースを注入する（同一タグ・同一バージョンの構造的保証。#272）。
+    BtbN の autobuild リリースはここで 1 回だけ解決し、win / linux の取り直しを
+    1 回だけ判断する（同一タグ・同一バージョンの構造的保証。#272）。
+    `mirror_only` では版の更新（deno・evermeet・BtbN の版）をせず、ミラーされて
+    いない BtbN の取り直しだけをする。
     """
-    btbn_release = _select_latest_autobuild(_http_json(_BTBN_RELEASES_URL))
     new_pins = dict(pins)
-    changes = []
-    statuses = []
-    for key, fn in _REFRESHERS.items():
-        if key in _BTBN_KEYS:
-            new_component, summary = fn(pins[key], btbn_release)
-        else:
-            new_component, summary = fn(pins[key])
+    changes: list[str] = []
+    statuses: list[str] = []
+
+    def record(key: str, new: dict, summary: str) -> None:
         statuses.append(summary)
-        if new_component != pins[key]:
+        if new != pins[key]:
             changes.append(summary)
-        new_pins[key] = new_component
+        new_pins[key] = new
+
+    if not mirror_only:
+        record("deno", *refresh_deno(pins["deno"]))
+    new_win, new_linux, s_win, s_linux = _refresh_btbn(
+        pins, mirror, workdir, force=force_btbn, mirror_only=mirror_only
+    )
+    record("ffmpeg-win", new_win, s_win)
+    if not mirror_only:
+        record("ffmpeg-mac", *refresh_ffmpeg_mac(pins["ffmpeg-mac"], mirror, workdir))
+    record("ffmpeg-linux", new_linux, s_linux)
     return new_pins, changes, statuses
 
 
 def run(
-    pins: dict, alerts_out: str | None = None
+    pins: dict,
+    mirror: Any,
+    alerts_out: str | None = None,
+    *,
+    workdir: str,
+    mirror_only: bool = False,
+    force_btbn: bool = False,
 ) -> tuple[dict, list[str], list[str], list[str]]:
-    """arm64 の検査 → 警告の書き出し → 再ピン、の順に行う（IO は警告ファイルだけ）。
+    """検査 → 警告の書き出し → 再ピン → ミラーされていないピンのミラー、の順に行う。
 
-    検査と書き出しを再ピンより先に行うので、他の配布元の障害で `refresh_pins()` が
-    例外になった週でも、arm64 の警告は警告ファイルに残る（#412）。
+    arm64 の検査とミラーの点検を再ピンより先に行い、警告を先に書き出すので、他の
+    配布元の障害で `refresh_pins()` が例外になった週でも警告は残る（#412・#419）。
+    `mirror_only`（手元の実行）では arm64 のページを見ず、壊れたミラーも置き直す。
     """
-    alerts = check_ffmpeg_mac_arm64(pins["ffmpeg-mac"]["arm64"])
+    alerts = [] if mirror_only else check_ffmpeg_mac_arm64(pins["ffmpeg-mac"]["arm64"])
+    alerts += check_mirrors(pins, mirror)
     if alerts_out:
         _write_alerts(alerts_out, alerts)
-    new_pins, changes, statuses = refresh_pins(pins)
-    return new_pins, changes, statuses, alerts
+    new_pins, changes, statuses = refresh_pins(
+        pins, mirror, workdir, force_btbn=force_btbn, mirror_only=mirror_only
+    )
+    new_pins, mirrored = mirror_unmirrored(
+        new_pins, mirror, workdir, repair=mirror_only
+    )
+    return new_pins, changes + mirrored, statuses + mirrored, alerts
 
 
 def _build_summary(
@@ -537,18 +1232,22 @@ def _build_summary(
     if alerts:
         lines.append("> [!CAUTION]")
         lines.append(
-            "> **macOS arm64 の ffmpeg / ffprobe のピン（osxexperts.net）に"
-            "問題があります**。"
-            "このワークフローは失敗として終わります。"
+            "> **同梱バイナリのピン（macOS arm64 のピンの古さ、またはミラーの"
+            "アセット）に問題があります**。このワークフローは失敗として終わります。"
         )
         lines.append(">")
         lines += [f"> - {a}" for a in alerts]
         lines.append(">")
         lines.append(
-            "> osxexperts.net のページで公開値（URL・展開後バイナリの sha256）を"
-            "確認して "
-            "`bin/pins.json` の `ffmpeg-mac.arm64` を手で更新すること"
+            "> - arm64: osxexperts.net のページで公開値（URL・展開後バイナリの "
+            "sha256）を確認して `bin/pins.json` の `ffmpeg-mac.arm64` を手で更新し、"
+            "手元で `--mirror-only` を実行してミラーまで済ませること"
             "（docs/build.md「macOS arm64 のピンの古さの検知」）。"
+        )
+        lines.append(
+            "> - ミラー: 手元で `uv run python scripts/refresh_pins.py --mirror-only` "
+            "を実行して置き直すこと（docs/build.md「同梱バイナリのミラー」の"
+            "復旧の手順）。"
         )
         lines.append("")
     if changes:
@@ -575,26 +1274,53 @@ def main() -> int:
     parser.add_argument(
         "--alerts-out",
         help=(
-            "macOS arm64 のピンの警告（1 行 1 件）の出力先パス。"
+            "macOS arm64 のピンとミラーの点検の警告（1 行 1 件）の出力先パス。"
             "警告が無くても空ファイルを作る"
         ),
+    )
+    parser.add_argument(
+        "--mirror-only",
+        action="store_true",
+        help=(
+            "版の更新をせず、ミラーされていない・壊れたピンのミラーだけを行う"
+            "（手元のマシンから。gh の認証を使う。古いミラーは消さない）"
+        ),
+    )
+    parser.add_argument(
+        "--force-btbn",
+        action="store_true",
+        help="BtbN（win / linux）を最新の autobuild から取り直してミラーする",
     )
     args = parser.parse_args()
 
     pins = db._load_pins()
-    new_pins, changes, statuses, alerts = run(pins, alerts_out=args.alerts_out)
+    mirror = Mirror()
+    with tempfile.TemporaryDirectory(prefix="pin-refresh-") as workdir:
+        new_pins, changes, statuses, alerts = run(
+            pins,
+            mirror,
+            alerts_out=args.alerts_out,
+            workdir=workdir,
+            mirror_only=args.mirror_only,
+            force_btbn=args.force_btbn,
+        )
     for alert in alerts:
         # 行頭が `::` にならないよう前置きを付ける
         # （ワークフローコマンドとして解釈させない）
-        print(f"[arm64] {alert}")
+        print(f"[alert] {alert}")
 
     if new_pins != pins:
-        with open(db.PINS_PATH, "w", encoding="utf-8") as f:
+        with open(db.PINS_PATH, "w", encoding="utf-8", newline="\n") as f:
             json.dump(new_pins, f, ensure_ascii=False, indent=2)
             f.write("\n")
         print(f"[refresh] pins.json を更新しました（{len(changes)} 件）")
     else:
         print("[refresh] 更新はありません")
+
+    # 古いミラーを消すのは main での実行だけ（pins.json を書いた後）
+    if not args.mirror_only and os.environ.get("GITHUB_REF") == "refs/heads/main":
+        for warning in prune_old_mirrors(mirror, new_pins):
+            print(f"[prune] 警告: {warning}")
 
     summary = _build_summary(changes, statuses, alerts)
     print(summary)

@@ -53,6 +53,36 @@
 - `.github/workflows/update-binaries.yml`: Refresh pins に `env: GH_TOKEN: ${{ github.token }}`。削除を main の実行だけにするため、`GITHUB_REF` を見る。
 - テスト: `tests/test_refresh_pins.py`（純関数・偽の `Mirror` での refresher・win / linux の同期・`mirror_unmirrored`・`check_mirrors`・削除の選び方・`gh api` の実際の出力を保存した断片での 404 の分類）、`tests/test_download_binaries.py`（閾値。`test_pins_json_is_valid_and_complete` の URL の前提をミラーに替える）、`tests/test_update_binaries_workflow.py`（GH_TOKEN）。
 - 初回の移行: 実装をマージした後、手元のマシンから `--mirror-only` を実行して 4 コンポーネントをミラーし（BtbN は最新の autobuild から取り直す）、`pins.json` の差分を PR にする。その後ドライランで C7 を、`releases/latest` で C8 を確かめる。
+## 実装時の判断（2026-12-02）
+
+- **初回の移行はブランチ内で行う**（ユーザー確認）。設計では「マージ後に `--mirror-only`」だったが、C7 のテスト（実物の `pins.json` の `url` がミラー）を実装の PR に入れるとその PR の CI が移行前の台帳で落ちるため。実装が green になった後、PR を出す前に手元から `--mirror-only` を実行し、`pins.json` の差分もこの PR に含める（1 PR で完結）
+- **壊れたアセット**（`digest` が合わない・`state` が uploaded でない）は、`--mirror-only` のときだけ**そのアセット 1 つを消して置き直す**（ユーザー確認）。週次の実行では直さずに失敗する（無いアセットを置き足すことだけはする）。build.md の復旧の手順に反映
+- BtbN の取り直しでは、取得の前に win・linux（amd64・arm64）の版が揃うことを確かめる（win だけミラーしてから止まらないように。テストを先に書いて red になったので実装を直した）
+- ミラーのタグの内容 id: アセットが 1 つならその sha256 の先頭 8 桁（build.md の例 `9eed0a1d` どおり）、複数なら名前順につないだ sha256 の sha256 の先頭 8 桁
+- `--mirror-only` は arm64 のページ（osxexperts）を見ない（手元の実行でページの古さは関係ないため）
+
+## テスト先行の red（実装前。基点 `2131de2`）
+
+`uv run pytest tests/test_refresh_pins.py tests/test_download_binaries.py tests/test_update_binaries_workflow.py -q -p no:randomly`（テストだけを書いた作業ツリー、実装前）: **145 failed, 162 passed**。落ちたテストの関数（パラメータを除いて 86 件）:
+
+- `test_download_binaries.py`（4）: `throttle_give_up_constant`・`retry_after_over_limit_gives_up_immediately`・`over_limit_on_later_attempt_gives_up_then`・`pins_json_is_valid_and_complete`（C7）
+- `test_update_binaries_workflow.py`（1）: `refresh_step_gets_github_token`
+- `test_refresh_pins.py`（81）: 純関数（`btbn_tag_version`・`content_id_*`・`mirror_tag_*`・`parse_mirror_tag*`・`tag_of_url_and_is_mirror_url`・`is_mirror_url_rejects_others`・`mirror_constants`・`mirror_body_*`）、`ensure_mirrored_*`（7）、`Mirror`（`mirror_get_*`・`mirror_list_*`・`mirror_create_*`・`mirror_upload_*`・`mirror_delete_*`・`mirror_write_failures_raise`・`mirror_main_pins_*`）、BtbN（`btbn_*` 7・`mirror_only_*` 2）、evermeet（2）、`mirror_unmirrored_*`（6）、`check_mirrors_*`（6）、削除（`select_prunable_*` 5・`mirror_tags_in_pins`・`prune_old_mirrors_*` 4）、C5（`check_arm64_compares_upstream_url_after_mirroring`・`check_arm64_upstream_url_differing_from_page_is_stale`）、C9・C10（`fetch_goes_through_download_retrying`・`http_json_sends_token_only_to_github_api` の GitHub API の 2 件）、`run_*`（7）・`main_*`（4）、`build_summary_mirror_alert_has_guidance`・`module_docstring_drops_weekly_forced_repin`
+
+実装前から通ったもの（守りの確認で、実装前も成り立つ）: `http_json_sends_token_only_to_github_api` の evermeet・偽ホストの 2 件、`http_json_without_token_sends_no_auth`、`retry_after_at_limit_still_retries`（600・600 秒後の日付）、`retry_after_unreadable_does_not_give_up`、`github_token_is_not_exposed_to_whole_job`、`workflow_can_write_contents`
+
+## 初回の移行の記録
+
+- **1 回目（2026-12-02 04:56Z 開始、手元の Windows マシン、作業ツリーは `2131de2` ＋未コミットの実装）**: `uv run python scripts/refresh_pins.py --mirror-only` → 終了コード 1。BtbN（最新の autobuild は `autobuild-2026-11-30-12-45` のままで、取り直した中身は今の台帳と同じ）と evermeet は取得・照合・ミラーまで済んだが、osxexperts.net（arm64 の ffmpeg）が 5 回とも `429`（`Retry-After: 5`）で、待ち合計 330 秒の後に断念。`pins.json` は書かれていない（設計どおり）。作られた Release（すべて prerelease・下書きでない、アセットは `state=uploaded`）と、`digest` と台帳の sha256 の照合:
+  - `bin-ffmpeg-win-n9.1-7-gb19b76de55-9eed0a1d`: `ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1.zip` = `9eed0a1d…0204a14`（台帳と一致）
+  - `bin-ffmpeg-linux-n9.1-7-gb19b76de55-350f0fe9`: linux64 = `1baa4ab4…fdf173`、linuxarm64 = `4d126910…88c0f`（台帳と一致）
+  - `bin-ffmpeg-mac-x86_64-9.1-8fae801e`: `ffmpeg-9.1.zip` = `9962f7b3…20598a`、`ffprobe-9.1.zip` = `fe81b028…573918`（台帳と一致）
+  - 作った後の `releases/latest` は `v0.8.2`（C8）
+- **2 回目（2026-12-02 05:0xZ、同じマシン・同じ作業ツリー）**: 手元の IPv6 が Cloudflare 経由（共有の出口）になっていることが原因かもしれないとのユーザーの指摘を受け、ユーザーの了承を得て、名前解決を IPv4 に限る一度きりのラッパー（リポジトリ外）から `--mirror-only` を実行 → 終了コード 0。osxexperts の `ffmpeg91arm.zip` は 1 回目で取得でき、`ffprobe91arm.zip` は `429`（`Retry-After: 5`）が 3 回続いた後に取得できた（IPv6 が原因かは切り分けられていない。連続した取得への制限の可能性もある）。BtbN と evermeet の 3 つの Release は置き直さず、digest の照合だけで済んだ（C3 の冪等）。arm64 は展開後の sha256 を台帳（`f3cc9de0…` / `a663dbfa…`）と照合してからミラー:
+  - `bin-ffmpeg-mac-arm64-9.1-b7f34412`（prerelease・下書きでない）: `ffmpeg91arm.zip` = `2d645bb6…b59d5a`、`ffprobe91arm.zip` = `32e8c86f…979c7e`（zip の sha256。台帳は展開後の値なので digest とは比べない）
+  - `pins.json` の 7 つの `url` がミラーに、`upstream_url` に配布元の URL が入った（`version`・`sha256` は変わらない）。作った後の `releases/latest` は `v0.8.2`
+  - 移行中に、`main()` が Windows で `pins.json` を CRLF で書くこと（既存の挙動）に気づき、LF で書くよう直した
+
 ## 訂正ログ
 
 | 日付 | 誤って書いたこと | 正しくは | 原因と再発防止 |

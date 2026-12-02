@@ -14,52 +14,59 @@
   },
   "ffmpeg-win": {
     "version": "n9.1-7-gb19b76de55",
-    "comment": "BtbN/FFmpeg-Builds の win64-gpl ビルド。日付固定の不変 autobuild-* タグにピンしているため上流の latest 再ビルドでも sha256 がドリフトしない（#72）。scripts/refresh_pins.py が実行のたびに最新 autobuild タグへ再ピンする（バージョン不変でも行う。BtbN が古い autobuild タグを削除するため。docs/build.md「再ピンは『ffmpeg のバージョンが変わったとき』だけではない」参照）。zip 取得後に sha256 を算出して照合。",
-    "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1.zip",
-    "sha256": "9eed0a1d7afe36f2ecb44c03104a545c62ef87cc017f7d862ea18bffe0204a14"
+    "comment": "BtbN/FFmpeg-Builds の win64-gpl ビルド。日付固定の不変 autobuild-* タグのアセットを取得して sha256 を算出し、このリポジトリの Release（bin-ffmpeg-win-*、prerelease）にミラーしている（#419）。url はミラー、upstream_url は BtbN の URL（BtbN は古い autobuild タグを約 2 週間で消すので参考情報）。scripts/refresh_pins.py は BtbN のタグの版（n9.1 など）が変わったときだけ取り直す（docs/build.md「同梱バイナリのミラー」）。",
+    "url": "https://github.com/f8924919/yt-gui/releases/download/bin-ffmpeg-win-n9.1-7-gb19b76de55-9eed0a1d/ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1.zip",
+    "sha256": "9eed0a1d7afe36f2ecb44c03104a545c62ef87cc017f7d862ea18bffe0204a14",
+    "upstream_url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-win64-gpl-9.1.zip"
   },
   "ffmpeg-mac": {
-    "_comment": "macOS は arch 別に取得元が異なる。x86_64=evermeet.cx（zip の sha256 を検証）、arm64=osxexperts.net（evermeet と同一作者 Helmut Tessarek の Apple Silicon 静的ビルド。ページが公開するのは展開後バイナリの sha256 のため verify=binary で展開後に検証）。いずれも個人運営の第三者ビルドのため TOFU。更新時は各サイトの公開値で照合する。",
+    "_comment": "macOS は arch 別に取得元が異なる。x86_64=evermeet.cx（zip の sha256 を検証）、arm64=osxexperts.net（evermeet と同一作者 Helmut Tessarek の Apple Silicon 静的ビルド。ページが公開するのは展開後バイナリの sha256 のため verify=binary で展開後に検証）。いずれも個人運営の第三者ビルドのため TOFU。更新時は各サイトの公開値で照合する。どちらもこのリポジトリの Release にミラーし（#419）、url はミラー、upstream_url は配布元の URL。",
     "x86_64": {
       "version": "9.1",
       "source": "evermeet.cx",
       "verify": "zip",
       "comment": "evermeet.cx の versioned zip。GPG .sig が evermeet 鍵 70202E8ED17B372A6D04467B4E7BEC998E920EE1 で署名され、zip サイズも info API の公開値と一致することを確認のうえ登録（完全な鍵検証はキーサーバ到達環境で実施推奨）。sha256 は zip のハッシュ。",
       "ffmpeg": {
-        "url": "https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip",
-        "sha256": "9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a"
+        "url": "https://github.com/f8924919/yt-gui/releases/download/bin-ffmpeg-mac-x86_64-9.1-8fae801e/ffmpeg-9.1.zip",
+        "sha256": "9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a",
+        "upstream_url": "https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip"
       },
       "ffprobe": {
-        "url": "https://evermeet.cx/ffmpeg/ffprobe-9.1.zip",
-        "sha256": "fe81b028c213d6387a5c6b315692b3ceddcd31eb6dae55bbcae257a862573918"
+        "url": "https://github.com/f8924919/yt-gui/releases/download/bin-ffmpeg-mac-x86_64-9.1-8fae801e/ffprobe-9.1.zip",
+        "sha256": "fe81b028c213d6387a5c6b315692b3ceddcd31eb6dae55bbcae257a862573918",
+        "upstream_url": "https://evermeet.cx/ffmpeg/ffprobe-9.1.zip"
       }
     },
     "arm64": {
       "version": "9.1",
       "source": "osxexperts.net",
       "verify": "binary",
-      "comment": "osxexperts.net の Apple Silicon 静的ビルド。ページが公開する sha256 は zip ではなく展開後バイナリのハッシュのため、展開後に検証する。再ピンは人手（ページの公開値を確認して更新）だが、osxexperts は新版の公開時に旧版の zip を消すため、scripts/refresh_pins.py が週次でページとピンを比べ、古い・検査できないときはワークフローを失敗させる（#412。docs/build.md「macOS arm64 のピンの古さの検知」）。x86_64（evermeet）との版の一致は必須ではない（osxexperts の追従待ちの間は版が違ってよい）。",
+      "comment": "osxexperts.net の Apple Silicon 静的ビルド。ページが公開する sha256 は zip ではなく展開後バイナリのハッシュのため、展開後に検証する。再ピンは人手（ページの公開値を確認して version・upstream_url・sha256 を更新し、手元で scripts/refresh_pins.py --mirror-only を実行してミラーまで済ませる）。osxexperts は新版の公開時に旧版の zip を消すが、ミラー（#419）があるのでビルドは壊れない。新しい版が出たことは scripts/refresh_pins.py が週次でページとピンを比べて知らせ、ワークフローを失敗させる（#412。docs/build.md「macOS arm64 のピンの古さの検知」）。x86_64（evermeet）との版の一致は必須ではない（osxexperts の追従待ちの間は版が違ってよい）。",
       "ffmpeg": {
-        "url": "https://www.osxexperts.net/ffmpeg91arm.zip",
-        "sha256": "f3cc9de031a39020b7285a62667b951949a0377483b7cbf708c7126234fda34f"
+        "url": "https://github.com/f8924919/yt-gui/releases/download/bin-ffmpeg-mac-arm64-9.1-b7f34412/ffmpeg91arm.zip",
+        "sha256": "f3cc9de031a39020b7285a62667b951949a0377483b7cbf708c7126234fda34f",
+        "upstream_url": "https://www.osxexperts.net/ffmpeg91arm.zip"
       },
       "ffprobe": {
-        "url": "https://www.osxexperts.net/ffprobe91arm.zip",
-        "sha256": "a663dbfafcd144f441834bc4af50077ccb969b635775612e5eddb6574f2caed0"
+        "url": "https://github.com/f8924919/yt-gui/releases/download/bin-ffmpeg-mac-arm64-9.1-b7f34412/ffprobe91arm.zip",
+        "sha256": "a663dbfafcd144f441834bc4af50077ccb969b635775612e5eddb6574f2caed0",
+        "upstream_url": "https://www.osxexperts.net/ffprobe91arm.zip"
       }
     }
   },
   "ffmpeg-linux": {
     "version": "n9.1-7-gb19b76de55",
-    "comment": "BtbN/FFmpeg-Builds の linux64-gpl / linuxarm64-gpl ビルド。ffmpeg-win と同一の日付固定・不変 autobuild-* タグにピンし、win/linux で同一タグ・同一バージョンに揃える（#272）。scripts/refresh_pins.py が実行のたびに最新 autobuild タグへ再ピンする（バージョン不変でも行う。BtbN が古い autobuild タグを削除するため。docs/build.md「再ピンは『ffmpeg のバージョンが変わったとき』だけではない」参照）。tar.xz 取得後に sha256 を算出して照合。",
+    "comment": "BtbN/FFmpeg-Builds の linux64-gpl / linuxarm64-gpl ビルド。ffmpeg-win と同一の不変 autobuild-* タグから取得し、win/linux で同一タグ・同一バージョンに揃える（#272）。amd64 / arm64 を 1 つの Release（bin-ffmpeg-linux-*）にミラーしている（#419）。url はミラー、upstream_url は BtbN の URL。scripts/refresh_pins.py は BtbN のタグの版が変わったときだけ取り直す（docs/build.md「同梱バイナリのミラー」）。",
     "assets": {
       "amd64": {
-        "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz",
-        "sha256": "1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173"
+        "url": "https://github.com/f8924919/yt-gui/releases/download/bin-ffmpeg-linux-n9.1-7-gb19b76de55-350f0fe9/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz",
+        "sha256": "1baa4ab43583a6c9882e7c7e61ed3bf16f8f09254c9a4265d616c30fe1fdf173",
+        "upstream_url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linux64-gpl-9.1.tar.xz"
       },
       "arm64": {
-        "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linuxarm64-gpl-9.1.tar.xz",
-        "sha256": "4d1269102e02fc809d6564c8c914b955e8210c7cda4a0ae6abaa8601a6388c0f"
+        "url": "https://github.com/f8924919/yt-gui/releases/download/bin-ffmpeg-linux-n9.1-7-gb19b76de55-350f0fe9/ffmpeg-n9.1-7-gb19b76de55-linuxarm64-gpl-9.1.tar.xz",
+        "sha256": "4d1269102e02fc809d6564c8c914b955e8210c7cda4a0ae6abaa8601a6388c0f",
+        "upstream_url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-30-12-45/ffmpeg-n9.1-7-gb19b76de55-linuxarm64-gpl-9.1.tar.xz"
       }
     }
   },

@@ -10,6 +10,7 @@ import http.server
 import importlib.util
 import io
 import os
+import re
 import shutil
 import tarfile
 import threading
@@ -242,11 +243,26 @@ def test_pins_json_is_valid_and_complete():
     for entry in pins["ffmpeg-linux"]["assets"].values():
         assert len(entry["sha256"]) == 64
 
-    # BtbN（win / linux）は不変 autobuild-* タグ配下の URL であること
-    # （ローリングの latest 参照は sha256 ドリフトを起こすため不可。#72 / #272）
-    assert "/releases/download/autobuild-" in pins["ffmpeg-win"]["url"]
+    # ffmpeg の url はすべてこのリポジトリのミラー（#419 の C7。A3: 実物の台帳を
+    # 読む）。ビルドは配布元へアクセスしない。`url` が配布元のままの PR はここで
+    # 落ちる（人手の更新は `--mirror-only` でミラーまで済ませてから PR を出す。
+    # docs/build.md「同梱バイナリのミラー」）
+    urls = [pins["ffmpeg-win"]["url"]]
+    urls += [e["url"] for e in pins["ffmpeg-linux"]["assets"].values()]
+    for arch in ("x86_64", "arm64"):
+        urls += [pins["ffmpeg-mac"][arch][t]["url"] for t in ("ffmpeg", "ffprobe")]
+    assert len(urls) == 7  # win 1・linux 2・mac 4
+    mirror = re.compile(
+        r"https://github\.com/f8924919/yt-gui/releases/download/"
+        r"bin-ffmpeg-(win|linux|mac-x86_64|mac-arm64)-[^/]+-[0-9a-f]{8}/[^/]+"
+    )
+    for url in urls:
+        assert mirror.fullmatch(url), url
+    # BtbN の配布元は不変 autobuild-* タグ配下（ローリングの latest は sha256
+    # ドリフトを起こすため不可。#72 / #272）
+    assert "/releases/download/autobuild-" in pins["ffmpeg-win"]["upstream_url"]
     for entry in pins["ffmpeg-linux"]["assets"].values():
-        assert "/releases/download/autobuild-" in entry["url"]
+        assert "/releases/download/autobuild-" in entry["upstream_url"]
 
     # danmaku2ass は git の SHA 固定（sha256 検証対象外）
     assert len(pins["danmaku2ass"]["ref"]) == 40
@@ -591,6 +607,81 @@ def test_retry_after_http_date_goes_through_retry(tmp_path, monkeypatch):
         now=lambda: _NOW,
     )
     assert sleeps == [45.0]
+
+
+# #419 の C9: Retry-After が 600 秒を超えたら取り直さない（待っても回復しない
+# 制限。evermeet は 86400 を返したことがある）
+
+
+def test_throttle_give_up_constant():
+    assert download_binaries._THROTTLE_GIVE_UP_SEC == 600.0
+
+
+@pytest.mark.parametrize(
+    ("value", "now"),
+    [
+        ("600", 0.0),
+        ("Sat, 28 Nov 2026 05:10:00 GMT", None),  # 600 秒後
+    ],
+    ids=["600", "date_600"],
+)
+def test_retry_after_at_limit_still_retries(tmp_path, monkeypatch, value, now):
+    fake, sleeps = _run_retrying(
+        tmp_path,
+        monkeypatch,
+        [_http_error(429, value), b"ok"],
+        now=(lambda: _NOW) if now is None else (lambda: now),
+    )
+    assert len(fake.calls) == 2
+    assert sleeps == [120.0]
+
+
+@pytest.mark.parametrize(
+    ("value", "now"),
+    [
+        ("601", 0.0),
+        ("86400", 0.0),
+        ("Sat, 28 Nov 2026 05:10:01 GMT", None),  # 601 秒後
+    ],
+    ids=["601", "86400", "date_601"],
+)
+@pytest.mark.parametrize("code", [429, 503])
+def test_retry_after_over_limit_gives_up_immediately(
+    tmp_path, monkeypatch, capsys, value, now, code
+):
+    err = _http_error(code, value)
+    fake, sleeps, info = _run_retrying_raises(
+        tmp_path,
+        monkeypatch,
+        [err, b"ok"],
+        urllib.error.HTTPError,
+        now=(lambda: _NOW) if now is None else (lambda: now),
+    )
+    assert len(fake.calls) == 1
+    assert sleeps == []
+    assert info.value is err
+    out = capsys.readouterr().out
+    assert f"Retry-After={value}" in out
+    assert "600 秒を超える" in out
+    assert "取得を断念" in out
+
+
+def test_retry_after_unreadable_does_not_give_up(tmp_path, monkeypatch):
+    fake, sleeps = _run_retrying(
+        tmp_path, monkeypatch, [_http_error(429, "86400x"), b"ok"]
+    )
+    assert len(fake.calls) == 2
+    assert sleeps == [30.0]
+
+
+def test_over_limit_on_later_attempt_gives_up_then(tmp_path, monkeypatch):
+    """2 回目に長い指定が来たら、そこで止める（それまでの待ちは通常どおり）。"""
+    results = [_http_error(429), _http_error(429, "86400"), b"ok"]
+    fake, sleeps, _info = _run_retrying_raises(
+        tmp_path, monkeypatch, results, urllib.error.HTTPError
+    )
+    assert len(fake.calls) == 2
+    assert sleeps == [30.0]
 
 
 # C4 Retry-After が無いときの待ちの列 / C5 上限
