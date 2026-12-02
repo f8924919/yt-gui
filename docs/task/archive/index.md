@@ -103,6 +103,7 @@
 | [284-pin-update-pr-ci.md](284-pin-update-pr-ci.md) | ピン更新 PR で必須 CI が発火せずマージできない問題を fine-grained PAT（secret `PIN_UPDATE_TOKEN`）で解消。未設定・失効時は `GITHUB_TOKEN` へフォールバックしつつ `::warning::` と PR 本文注記で可視化（静かな再発防止）。workflow yml を検証する回帰テストを新設し 9 変異で検証力を実測（Issue #284 / PR #291） | 2026-08-04 |
 | [412-arm64-pin-staleness.md](412-arm64-pin-staleness.md) | macOS arm64 の ffmpeg ピン（osxexperts.net）の古さを週次で検知する。ページのリンクと文言の両方から Apple Silicon 版を読み（末尾 `.0` の省略を許す）、版・URL・sha256 の掲載・URL の生存をピンと比べる。警告があっても他のピンの PR は作り、最後のステップでジョブを失敗させる。検知はページ上の表示とピンの比較だけで、真正性は人が確認する（Issue #412 / PR #415）。メトリクス: コミット 17（PR #415）・訂正ログ 2 件・evaluator 3 巡 | 2026-11-28 |
 | [413-download-retry-after.md](413-download-retry-after.md) | 同梱バイナリの取得のリトライを `_download_retrying` に切り出し、HTTP 429 / 503 は既定の待ちと Retry-After（秒数・HTTP 日付）の長いほうだけ待って（1 回 120 秒まで）最大 5 回取り直す。他の失敗は今の短いリトライのまま。sha256 未設定は `PinConfigError` で即時中断。macOS arm64 も同じリトライを通し、転送中に壊れた zip は取り直し、展開後の sha256 不一致は取り直さない（Issue #413 / PR #417）。メトリクス: コミット 8（PR #417）・訂正ログ 0 件・evaluator 2 巡 | 2026-11-28 |
+| [419-mirror-binaries-release.md](419-mirror-binaries-release.md) | 同梱の ffmpeg / ffprobe（win・linux・mac-x86_64・mac-arm64）を、ピン更新のときに一度だけ配布元から取得して確かめ、このリポジトリの Release（prerelease、タグ `bin-ffmpeg-<コンポーネント>-<版>-<内容 id>`）にミラーする。ビルドはミラーだけから取得する。再ピンは版が変わったときだけ（BtbN はタグの版）にし、「毎週必ず再ピン」をやめた。ミラーの点検・古いミラーの削除（main だけ・直近 3 版）・手元用の `--mirror-only` / `--force-btbn`、`Retry-After` が 600 秒を超えたら諦める処理を足した。初回の移行はブランチ内で行った（Issue #419 / PR #421）。メトリクス: コミット 14（PR #421）・訂正ログ 0 件・evaluator 4 巡 | 2026-12-02 |
 
 ## テスト基盤
 
@@ -229,3 +230,5 @@
 - ページ取得は一時的な失敗のときだけ取得し直す（10 秒・30 秒）。配布元は、キャッシュが切れたときに 503 を返すことがあるとみられる。同梱バイナリの取得側（`download_binaries.py`）の 429 / 503 への対応は #413 で扱う。
 
 **取得の 429 / 503 への対応（#413）**: [413-download-retry-after.md](413-download-retry-after.md)。v0.8.2 のリリースで evermeet.cx の 429 を受けてビルドが落ちた件への対策。**申し送り**: 実際の配布元が `Retry-After` を返すかは確かめていない（配布元に 429 を出させることはできない）。次に 429 / 503 でリトライが走ったら、ジョブのログの診断の行（`状態=429 Retry-After=…`）で、ヘッダの有無と回復までの待ちを確かめる。待ちの上限を超えて制限が続くと回復しないので、そのときは手で再実行する。取得物を Actions のキャッシュで使い回して配布元へのアクセスを減らす案は、設計レビューで出たが今回の範囲外。
+
+**同梱バイナリのミラー（#419）**: [419-mirror-binaries-release.md](419-mirror-binaries-release.md)。#418 のドライランで evermeet.cx が `Retry-After: 86400` の 429 を返した件と、BtbN の古いタグの削除への対策。**申し送り**: 初回の移行は手元から行い、osxexperts.net が手元のマシン（IPv6 は Cloudflare 経由）にも 429 を返した。名前解決を IPv4 に限ると通ったが、IPv6 が原因かは切り分けていない。手元から `--mirror-only` を実行して osxexperts で止まったら、時間を置くか IPv4 で実行し直す（タスクメモの「初回の移行の記録」）。マージ後の最初の週次の実行で、点検が警告なしで通ること・取得が走らないことを確かめる。

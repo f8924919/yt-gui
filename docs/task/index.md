@@ -16,7 +16,6 @@
 
 | タスク | ステータス | 概要 | 更新日 |
 |---|---|---|---|
-| [419-mirror-binaries-release.md](419-mirror-binaries-release.md) | 進行中 | ffmpeg をこのリポジトリの Release（prerelease）にミラーし、ビルドが配布元へアクセスしないようにする（#419） | 2026-12-02 |
 
 <!-- タスク追加時の記入例:
 | [task-slug.md](task-slug.md) | 未着手 | 1 行サマリ | YYYY-MM-DD |

@@ -1,11 +1,11 @@
 # 同梱バイナリをこのリポジトリの Release に置き、ビルドが配布元へアクセスしないようにする
 
 > Issue: [#419](https://github.com/f8924919/yt-gui/issues/419)
-> ステータス: 進行中
+> ステータス: 完了（PR #421）
 > ブランチ: `feature/419-mirror-binaries-release`
 > 基点: `b991c51`
 
-受け入れ条件の正本は Issue（2026-12-02 に criteria-review とユーザー確認を経て確定した C1〜C12）。設計は [build.md](../build.md) の「同梱バイナリのミラー」。前のタスクは [#412](archive/412-arm64-pin-staleness.md)・[#413](archive/413-download-retry-after.md)。
+受け入れ条件の正本は Issue（2026-12-02 に criteria-review とユーザー確認を経て確定した C1〜C12）。設計は [build.md](../../build.md) の「同梱バイナリのミラー」。前のタスクは [#412](412-arm64-pin-staleness.md)・[#413](413-download-retry-after.md)。
 
 ## 進捗
 
@@ -35,7 +35,7 @@
 
 ## 設計（2026-12-02。design-review の指摘とユーザー確認を反映）
 
-ユーザー確認で決めたこと: 対象は ffmpeg すべて（deno は対象外）、BtbN はタグの版が変わったときだけ再ピン、ミラーは prerelease、古い版は直近 3 版だけ残す（v* の時点のピンは守らない）、ミラーの Release 本文にその版の正確な対応ソースを示す、Releases ページに並ぶ見た目は許容、タグ名に sha256 の先頭 8 桁を入れる、BtbN はミラーされていなければ最新の autobuild から取り直す。挙動の正本は [build.md](../build.md)「同梱バイナリのミラー」。
+ユーザー確認で決めたこと: 対象は ffmpeg すべて（deno は対象外）、BtbN はタグの版が変わったときだけ再ピン、ミラーは prerelease、古い版は直近 3 版だけ残す（v* の時点のピンは守らない）、ミラーの Release 本文にその版の正確な対応ソースを示す、Releases ページに並ぶ見た目は許容、タグ名に sha256 の先頭 8 桁を入れる、BtbN はミラーされていなければ最新の autobuild から取り直す。挙動の正本は [build.md](../../build.md)「同梱バイナリのミラー」。
 
 - `scripts/refresh_pins.py`
   - 定数: `_REPO = "f8924919/yt-gui"`、`_MIRROR_URL_PREFIX = f"https://github.com/{_REPO}/releases/download/bin-ffmpeg-"`、`_MIRROR_KEEP = 3`、コンポーネント名の一覧（`win`・`linux`・`mac-x86_64`・`mac-arm64`）。
@@ -164,7 +164,7 @@
 
 ## 次にやること
 
-- evaluator の 3 回目の指摘を閉じた（`58f1bc7`）。[欠陥] を直したので再評価が要る（3 回目の表を渡す）
-- 再評価が PASS なら archive 移動 → push → PR
+- 完了（evaluator 4 巡目で PASS。PR #421 で archive へ移動）
+- マージ後: 週次の `update-binaries.yml` の最初の実行で、ミラーの点検が警告なしで通ること・BtbN のタグの版が同じなら取得しないこと・main での古いミラーの削除（4 版目ができるまでは消すものが無い）をログで確かめる
 
 訂正ログ: 0 件
