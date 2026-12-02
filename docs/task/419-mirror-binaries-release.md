@@ -60,6 +60,9 @@
 
 ## 次にやること
 
-- テスト先行
+- 設計は確定（a66476b。design-review 済み）。ここから再開する
+- テスト先行: `tests/test_refresh_pins.py`（純関数 `_btbn_tag_version`・`_content_id`・`_mirror_tag`・`_parse_mirror_tag`・`_is_mirror_url`・`_tag_of_url`・`_select_prunable`、偽の `Mirror` での refresher・win / linux の同期・`mirror_unmirrored`・`check_mirrors`・`check_ffmpeg_mac_arm64` の `upstream_url`）、`tests/test_download_binaries.py`（`_THROTTLE_GIVE_UP_SEC` の境界 600 / 601 / 86400 / 日付 / 読めない値、`test_pins_json_is_valid_and_complete` の URL の前提）、`tests/test_update_binaries_workflow.py`（GH_TOKEN）。実装前の red を記録する
+- 実装 → 変異 → red → `/verify-gate` → archive 移動 → PR
+- マージ後: 手元から `--mirror-only` で初回の移行（BtbN の今のピンは 12 月中旬に消えるが、最新の autobuild から取り直すので期限は無い）→ その PR → ドライランで C7、`releases/latest` で C8
 
 訂正ログ: 0 件
