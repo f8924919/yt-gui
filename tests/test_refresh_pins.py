@@ -1788,6 +1788,68 @@ def test_mirror_unmirrored_repairs_btbn_mirror_from_upstream(monkeypatch, tmp_pa
     assert mirror.releases[tag]["assets"][0]["digest"] == f"sha256:{win['sha256']}"
 
 
+def _recreate_setup(monkeypatch, http_json):
+    """win の Release が丸ごと消えた状態（復旧で作り直す経路）を作る。"""
+    mirror = FakeMirror()
+    token = "n9.1-7-gb19b76de55"
+    win, linux = _mirrored_btbn_pins(token, mirror)
+    del mirror.releases[refresh_pins._tag_of_url(win["url"])]
+    fetch = FakeFetch(_btbn_contents(token))
+    monkeypatch.setattr(refresh_pins, "_fetch", fetch)
+    monkeypatch.setattr(refresh_pins, "_http_json", http_json)
+    return mirror, fetch, {"ffmpeg-win": win, "ffmpeg-linux": linux}
+
+
+def test_mirror_unmirrored_recreated_btbn_release_names_commit(monkeypatch, tmp_path):
+    """BtbN の Release が消えたら作り直し、本文のビルドスクリプトを commit で示す。"""
+    asked: list[str] = []
+
+    def http_json(url, headers=None):
+        asked.append(url)
+        return _ref(_BTBN_COMMIT, "commit")
+
+    mirror, _fetch, pins = _recreate_setup(monkeypatch, http_json)
+    new, _ = refresh_pins.mirror_unmirrored(pins, mirror, str(tmp_path))
+    assert new == pins  # 中身が同じなので同じタグ・同じ URL に作り直される
+    assert asked == [f"{_BTBN_API}/git/ref/tags/{_BTBN_TAG}"]
+    bodies = [c[3] for c in mirror.writes() if c[0] == "create"]
+    assert len(bodies) == 1
+    assert f"https://github.com/BtbN/FFmpeg-Builds/tree/{_BTBN_COMMIT}" in bodies[0]
+
+
+def test_mirror_unmirrored_recreate_stops_when_commit_unreadable(monkeypatch, tmp_path):
+    """commit を引けなければ、対応ソースの無い本文で作らずに止める（週次と同じ）。"""
+
+    def http_json(url, headers=None):
+        raise OSError("api down")
+
+    mirror, _fetch, pins = _recreate_setup(monkeypatch, http_json)
+    with pytest.raises(Exception):  # noqa: B017
+        refresh_pins.mirror_unmirrored(pins, mirror, str(tmp_path))
+    assert not [c for c in mirror.writes() if c[0] == "create"]
+
+
+def test_mirror_unmirrored_existing_btbn_release_does_not_ask_commit(
+    monkeypatch, tmp_path
+):
+    """Release があれば（置き直し・置き足し）commit は引かない（API を増やさない）。"""
+    mirror = FakeMirror()
+    token = "n9.1-7-gb19b76de55"
+    win, linux = _mirrored_btbn_pins(token, mirror)
+    tag = refresh_pins._tag_of_url(win["url"])
+    mirror.releases[tag]["assets"] = []
+    monkeypatch.setattr(refresh_pins, "_fetch", FakeFetch(_btbn_contents(token)))
+    monkeypatch.setattr(
+        refresh_pins, "_http_json", lambda *a, **k: pytest.fail("API を呼んだ")
+    )
+    refresh_pins.mirror_unmirrored(
+        {"ffmpeg-win": win, "ffmpeg-linux": linux}, mirror, str(tmp_path)
+    )
+    assert [a["name"] for a in mirror.releases[tag]["assets"]] == [
+        win["url"].rsplit("/", 1)[1]
+    ]
+
+
 def test_mirror_unmirrored_broken_asset_without_repair_fails(monkeypatch, tmp_path):
     mirror = FakeMirror()
     win, linux = _mirrored_btbn_pins("n9.1-7-gb19b76de55", mirror)

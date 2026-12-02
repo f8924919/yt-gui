@@ -261,8 +261,9 @@ def _mirror_body(
     """ミラーの Release の本文（GPL・配布元・その版の対応ソース・sha256）。
 
     BtbN のビルドスクリプトは autobuild タグが指す commit（`build_commit`）で示す
-    （BtbN はタグを約 2 週間で消すので、タグのリンクは 404 になる）。commit を
-    引けなかったときはリポジトリとタグの名前だけを書く。
+    （BtbN はタグを約 2 週間で消すので、タグのリンクは 404 になる）。呼び出し側は
+    commit を引けなければ Release を作らずに止める。`build_commit` が渡されない
+    ときは、消えるタグのリンクは書かず、リポジトリとタグの名前だけを書く。
     """
     lines = [
         f"yt-gui のビルドが取得する ffmpeg / ffprobe（`{component}`・`{version}`）の"
@@ -570,8 +571,9 @@ def _btbn_commit_for_new_release(
 ) -> str | None:
     """Release を作り直すときだけ、本文に書く BtbN の commit を引く。
 
-    復旧のときは autobuild タグが既に消えていることがあるので、引けなければ
-    `None`（本文はリポジトリとタグの名前だけになる）。
+    Release が既にあれば（置き直し・置き足し）本文は書かないので `None`。
+    作り直すのに commit を引けなければ、対応ソースの無い本文で作らずに止める
+    （週次の経路の `_btbn_build_commit` と同じ扱い。一時的な失敗なら実行し直す）。
     """
     shas = {os.path.basename(p): s.lower() for p, s in files}
     if mirror.get(_mirror_tag(component, version, shas)) is not None:
@@ -582,11 +584,11 @@ def _btbn_commit_for_new_release(
         if (m := re.search(r"/releases/download/(autobuild-[^/]+)/", u))
     }
     if len(tags) != 1:
-        return None
-    try:
-        return _btbn_build_commit(tags.pop())
-    except Exception:
-        return None
+        raise RuntimeError(
+            f"{component}: 配布元の URL から autobuild タグを 1 つに決められない"
+            f"（{tags}）"
+        )
+    return _btbn_build_commit(tags.pop())
 
 
 def mirror_unmirrored(
