@@ -91,9 +91,11 @@ jobs:
           labels: enhancement
           delete-branch: true
 
-      # macOS arm64 のピンが古い・検査できないとき、ミラーのアセットに問題があるときは、
-      # 他のピンの PR を作った後でジョブを失敗させて知らせる（直すまで毎週失敗する。docs/build.md「macOS arm64 のピンの古さの
-      # 検知」）。PR 作成が失敗した週も走らせる。Refresh pins が成功したのに警告ファイルが
+      # macOS arm64 のピンが古い・検査できないとき、ミラーの点検で問題が見つかったときは、
+      # 他のピンの PR を作った後でジョブを失敗させて知らせる（直すまで毎週失敗する。docs/build.md
+      # 「macOS arm64 のピンの古さの検知」「同梱バイナリのミラー」）。ただし、壊れたミラーの
+      # アセット（digest が合わない・state が uploaded でない）は Refresh pins の中でも例外に
+      # なるので、その週は PR が作られない（無いアセットは置き足すので PR は作られる）。PR 作成が失敗した週も走らせる。Refresh pins が成功したのに警告ファイルが
       # 無いのは --alerts-out の指定漏れなど仕組みの不備なので、それも失敗にする（偽 PASS 防止）。
       - name: Fail if arm64 pin needs attention
         if: ${{ !cancelled() }}
