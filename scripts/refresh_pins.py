@@ -252,9 +252,18 @@ def _ffmpeg_source_url(component: str, version: str) -> str:
 
 
 def _mirror_body(
-    component: str, version: str, upstream: dict[str, str], shas: dict[str, str]
+    component: str,
+    version: str,
+    upstream: dict[str, str],
+    shas: dict[str, str],
+    build_commit: str | None = None,
 ) -> str:
-    """ミラーの Release の本文（GPL・配布元・その版の対応ソース・sha256）。"""
+    """ミラーの Release の本文（GPL・配布元・その版の対応ソース・sha256）。
+
+    BtbN のビルドスクリプトは autobuild タグが指す commit（`build_commit`）で示す
+    （BtbN はタグを約 2 週間で消すので、タグのリンクは 404 になる）。commit を
+    引けなかったときはリポジトリとタグの名前だけを書く。
+    """
     lines = [
         f"yt-gui のビルドが取得する ffmpeg / ffprobe（`{component}`・`{version}`）の"
         "ミラーです。アプリのリリースではありません（#419。"
@@ -281,15 +290,10 @@ def _mirror_body(
                 if (m := re.search(r"/releases/download/(autobuild-[^/]+)/", u))
             }
         )
-        for tag in tags or [""]:
-            lines.append(
-                "- ビルドスクリプト（BtbN/FFmpeg-Builds）: "
-                + (
-                    f"https://github.com/BtbN/FFmpeg-Builds/tree/{tag}"
-                    if tag
-                    else "https://github.com/BtbN/FFmpeg-Builds"
-                )
-            )
+        repo = "https://github.com/BtbN/FFmpeg-Builds"
+        link = f"{repo}/tree/{build_commit}" if build_commit else repo
+        named = f"（autobuild タグ {'・'.join(tags)}）" if tags else ""
+        lines.append(f"- ビルドスクリプト（BtbN/FFmpeg-Builds）: {link}{named}")
     elif component == "mac-x86_64":
         lines.append("- 配布元が示すソースの案内: https://evermeet.cx/ffmpeg/")
     else:
@@ -453,6 +457,7 @@ def _ensure_mirrored(
     upstream: dict[str, str],
     *,
     repair: bool = False,
+    build_commit: str | None = None,
 ) -> dict[str, str]:
     """`files`（パスと sha256）をミラーに置き、アセット名 → ミラーの URL を返す。
 
@@ -471,7 +476,7 @@ def _ensure_mirrored(
         with tempfile.TemporaryDirectory(prefix="pin-mirror-") as d:
             body = os.path.join(d, "body.md")
             with open(body, "w", encoding="utf-8", newline="\n") as f:
-                f.write(_mirror_body(component, version, upstream, shas))
+                f.write(_mirror_body(component, version, upstream, shas, build_commit))
             mirror.create(
                 tag, f"ffmpeg {component} {version}（ビルド用のミラー）", body
             )
@@ -556,6 +561,34 @@ def _binary_sha_in_zip(path: str, tool: str) -> str:
     return h.hexdigest()
 
 
+def _btbn_commit_for_new_release(
+    mirror: Any,
+    component: str,
+    version: str,
+    files: list[tuple[str, str]],
+    upstream: dict[str, str],
+) -> str | None:
+    """Release を作り直すときだけ、本文に書く BtbN の commit を引く。
+
+    復旧のときは autobuild タグが既に消えていることがあるので、引けなければ
+    `None`（本文はリポジトリとタグの名前だけになる）。
+    """
+    shas = {os.path.basename(p): s.lower() for p, s in files}
+    if mirror.get(_mirror_tag(component, version, shas)) is not None:
+        return None
+    tags = {
+        m.group(1)
+        for u in upstream.values()
+        if (m := re.search(r"/releases/download/(autobuild-[^/]+)/", u))
+    }
+    if len(tags) != 1:
+        return None
+    try:
+        return _btbn_build_commit(tags.pop())
+    except Exception:
+        return None
+
+
 def mirror_unmirrored(
     pins: dict, mirror: Any, workdir: str, *, repair: bool = False
 ) -> tuple[dict, list[str]]:
@@ -604,8 +637,19 @@ def mirror_unmirrored(
                 )
             files.append((path, sha))
             upstream[os.path.basename(path)] = src
+        build_commit = None
+        if component in ("win", "linux"):
+            build_commit = _btbn_commit_for_new_release(
+                mirror, component, version, files, upstream
+            )
         urls = _ensure_mirrored(
-            mirror, component, version, files, upstream, repair=repair
+            mirror,
+            component,
+            version,
+            files,
+            upstream,
+            repair=repair,
+            build_commit=build_commit,
         )
         changed = False
         for (_label, e), (path, _sha) in zip(entries, files, strict=True):
@@ -719,7 +763,11 @@ def refresh_deno(old: dict) -> tuple[dict, str]:
 
 
 def refresh_ffmpeg_win(
-    old: dict, release: dict, mirror: Any, workdir: str
+    old: dict,
+    release: dict,
+    mirror: Any,
+    workdir: str,
+    build_commit: str | None = None,
 ) -> tuple[dict, str]:
     # 不変な `autobuild-*` タグの最新リリースから取り直してミラーする（#72・#419）。
     # release は refresh_pins() が 1 回だけ解決した共有リリース（linux と同一タグ・
@@ -729,7 +777,14 @@ def refresh_ffmpeg_win(
     )
     path, sha = _fetch_file(url, os.path.join(workdir, "win"), "ffmpeg-win")
     name = os.path.basename(path)
-    urls = _ensure_mirrored(mirror, "win", version, [(path, sha)], {name: url})
+    urls = _ensure_mirrored(
+        mirror,
+        "win",
+        version,
+        [(path, sha)],
+        {name: url},
+        build_commit=build_commit,
+    )
     new = dict(old)
     new["version"] = version
     new["url"] = urls[name]
@@ -814,7 +869,11 @@ _BTBN_LINUX_VARIANTS = {"amd64": "linux64-gpl", "arm64": "linuxarm64-gpl"}
 
 
 def refresh_ffmpeg_linux(
-    old: dict, release: dict, mirror: Any, workdir: str
+    old: dict,
+    release: dict,
+    mirror: Any,
+    workdir: str,
+    build_commit: str | None = None,
 ) -> tuple[dict, str]:
     # win と同じ不変 `autobuild-*` タグから取り直し、amd64 / arm64 を 1 つの Release に
     # ミラーする（#272・#419）。release は refresh_pins() が 1 回だけ解決した共有
@@ -843,6 +902,7 @@ def refresh_ffmpeg_linux(
         version,
         [(path, sha) for path, sha, _url in files.values()],
         {os.path.basename(path): url for path, _sha, url in files.values()},
+        build_commit=build_commit,
     )
     new = dict(old)
     new["version"] = version
@@ -1083,6 +1143,20 @@ def _write_alerts(path: str, alerts: list[str]) -> None:
             f.write(re.sub(r"[\r\n]+", " ", alert) + "\n")
 
 
+_BTBN_API = "https://api.github.com/repos/BtbN/FFmpeg-Builds"
+
+
+def _btbn_build_commit(tag: str) -> str:
+    """BtbN の autobuild タグが指す commit（40 桁）。注釈付きタグは辿る。"""
+    obj = _http_json(f"{_BTBN_API}/git/ref/tags/{tag}").get("object", {})
+    if obj.get("type") == "tag":
+        obj = _http_json(f"{_BTBN_API}/git/tags/{obj.get('sha')}").get("object", {})
+    sha = str(obj.get("sha", ""))
+    if obj.get("type") != "commit" or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise RuntimeError(f"BtbN のタグ {tag} の commit を読めない")
+    return sha
+
+
 _BTBN_RELEASES_URL = (
     "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases?per_page=20"
 )
@@ -1150,8 +1224,9 @@ def _refresh_btbn(
             f"BtbN のタグ {release.get('tag_name')} で win / linux の版が揃わない"
             f"（{selected}）"
         )
-    new_win, s_win = refresh_ffmpeg_win(win, release, mirror, workdir)
-    new_linux, s_linux = refresh_ffmpeg_linux(linux, release, mirror, workdir)
+    commit = _btbn_build_commit(str(release["tag_name"]))
+    new_win, s_win = refresh_ffmpeg_win(win, release, mirror, workdir, commit)
+    new_linux, s_linux = refresh_ffmpeg_linux(linux, release, mirror, workdir, commit)
     if new_win["version"] != new_linux["version"]:
         raise RuntimeError(
             f"ffmpeg-win（{new_win['version']}）と ffmpeg-linux"

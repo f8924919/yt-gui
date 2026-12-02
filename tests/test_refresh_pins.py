@@ -924,15 +924,85 @@ def test_mirror_body_btbn_names_license_upstream_source_and_sha():
         f"autobuild-2026-11-30-12-45/{name}"
     )
     body = refresh_pins._mirror_body(
-        "win", "n9.1-7-gb19b76de55", {name: up}, {name: _WIN_SHA}
+        "win",
+        "n9.1-7-gb19b76de55",
+        {name: up},
+        {name: _WIN_SHA},
+        build_commit=_BTBN_COMMIT,
     )
     assert "GPL" in body
     assert up in body
     assert "https://github.com/FFmpeg/FFmpeg/commit/b19b76de55" in body
-    assert (
-        "https://github.com/BtbN/FFmpeg-Builds/tree/autobuild-2026-11-30-12-45" in body
-    )
+    # ビルドスクリプトは commit で示す（BtbN は autobuild タグを約 2 週間で消すので、
+    # タグのリンクは 404 になる。evaluator の指摘・ユーザー確認）
+    assert f"https://github.com/BtbN/FFmpeg-Builds/tree/{_BTBN_COMMIT}" in body
+    assert "/tree/autobuild-" not in body
+    assert "autobuild-2026-11-30-12-45" in body  # どの autobuild かは文字で残す
     assert _WIN_SHA in body
+
+
+def test_mirror_body_btbn_without_commit_has_no_expiring_link():
+    """commit を引けなかったときも、消えるリンク（タグの tree）は書かない。
+
+    タグが消えた後の復旧などで起きる。
+    """
+    name = "f.zip"
+    up = (
+        "https://github.com/BtbN/FFmpeg-Builds/releases/download/"
+        f"autobuild-2026-11-30-12-45/{name}"
+    )
+    body = refresh_pins._mirror_body("win", "n9.1", {name: up}, {name: _WIN_SHA})
+    assert "/tree/autobuild-" not in body
+    assert "https://github.com/BtbN/FFmpeg-Builds" in body
+
+
+# --- BtbN の autobuild タグが指す commit -------------------------------------
+# 形は 2026-12-02 に `gh api repos/BtbN/FFmpeg-Builds/git/ref/tags/
+# autobuild-2026-11-30-12-45` で得た実物（軽量タグで `object.type` は commit）。
+
+_BTBN_COMMIT = "c749f2e6531ef8ff4b83c5babe7af739d5243aa6"
+_BTBN_API = "https://api.github.com/repos/BtbN/FFmpeg-Builds"
+
+
+def _ref(sha: str, kind: str) -> dict:
+    return {"object": {"sha": sha, "type": kind, "url": "x"}}
+
+
+def test_btbn_build_commit_lightweight_tag(monkeypatch):
+    calls = []
+
+    def fake(url, headers=None):
+        calls.append(url)
+        return _ref(_BTBN_COMMIT, "commit")
+
+    monkeypatch.setattr(refresh_pins, "_http_json", fake)
+    assert refresh_pins._btbn_build_commit("autobuild-2026-11-30-12-45") == (
+        _BTBN_COMMIT
+    )
+    assert calls == [f"{_BTBN_API}/git/ref/tags/autobuild-2026-11-30-12-45"]
+
+
+def test_btbn_build_commit_annotated_tag_is_dereferenced(monkeypatch):
+    tag_sha = "1" * 40
+    answers = {
+        f"{_BTBN_API}/git/ref/tags/t": _ref(tag_sha, "tag"),
+        f"{_BTBN_API}/git/tags/{tag_sha}": _ref(_BTBN_COMMIT, "commit"),
+    }
+    monkeypatch.setattr(
+        refresh_pins, "_http_json", lambda url, headers=None: answers[url]
+    )
+    assert refresh_pins._btbn_build_commit("t") == _BTBN_COMMIT
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [_ref("xyz", "commit"), _ref(_BTBN_COMMIT, "blob"), {"object": {}}],
+    ids=["bad_sha", "not_commit", "empty"],
+)
+def test_btbn_build_commit_rejects_unexpected(monkeypatch, answer):
+    monkeypatch.setattr(refresh_pins, "_http_json", lambda url, headers=None: answer)
+    with pytest.raises(RuntimeError):
+        refresh_pins._btbn_build_commit("t")
 
 
 def test_mirror_body_exact_btbn_tag_links_ffmpeg_tag():
@@ -1305,6 +1375,9 @@ def _btbn_http(monkeypatch, token: str, branch: str = "9.1") -> list[str]:
     calls: list[str] = []
 
     def fake(url, headers=None):
+        if "/git/ref/tags/" in url:
+            assert url == f"{_BTBN_API}/git/ref/tags/{_BTBN_TAG}"
+            return _ref(_BTBN_COMMIT, "commit")
         calls.append(url)
         assert "BtbN" in url
         return _btbn_api(token, branch)
@@ -1378,6 +1451,10 @@ def test_btbn_new_tag_version_refetches_and_mirrors_both(
     assert len(lin_tags) == 1  # amd64 / arm64 は 1 つの Release
     lin_tag = lin_tags.pop()
     assert refresh_pins._parse_mirror_tag(lin_tag)[0] == "linux"
+    bodies = [c[3] for c in mirror.writes() if c[0] == "create"]
+    assert len(bodies) == 2
+    for body in bodies:
+        assert f"https://github.com/BtbN/FFmpeg-Builds/tree/{_BTBN_COMMIT}" in body
     for tag in (win_tag, lin_tag):
         assert tag in mirror.releases
         for a in mirror.releases[tag]["assets"]:
