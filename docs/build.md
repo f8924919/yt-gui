@@ -68,10 +68,10 @@ python scripts/download_binaries.py --update
 | コンポーネント | 台帳キー | 固定対象 | 備考 |
 |---|---|---|---|
 | deno | `deno` | バージョン付きリリースタグ + プラットフォーム別アセット | 上流 `<asset>.zip.sha256sum`（authoritative）と照合 |
-| ffmpeg (Win) | `ffmpeg-win` | BtbN の **n リリースビルド**を**日付固定の不変 `autobuild-*` タグ**にピン（master ローリング・`latest` タグは不可） | zip を取得して sha256 算出 |
-| ffmpeg (mac x86_64) | `ffmpeg-mac.x86_64` | evermeet の versioned zip（ffmpeg / ffprobe 個別） | `verify: zip`（zip の sha256 を照合）。GPG `.sig` 検証が望ましい |
-| ffmpeg (mac arm64) | `ffmpeg-mac.arm64` | osxexperts.net の Apple Silicon 静的ビルド（evermeet と同一作者） | `verify: binary`（公開値が**展開後バイナリ**の sha256 のため展開後に照合） |
-| ffmpeg (Linux) | `ffmpeg-linux` | BtbN の **n リリースビルド**（`linux64-gpl` / `linuxarm64-gpl` tar.xz、arch 別）を ffmpeg-win と**同一の不変 `autobuild-*` タグ**にピン | tar.xz を取得して sha256 算出 |
+| ffmpeg (Win) | `ffmpeg-win` | BtbN の **n リリースビルド**（日付固定の不変 `autobuild-*` タグのアセット。master ローリング・`latest` タグは不可）を**このリポジトリの Release にミラー**したアセット | zip を取得して sha256 算出。`upstream_url` に BtbN の URL |
+| ffmpeg (mac x86_64) | `ffmpeg-mac.x86_64` | evermeet の versioned zip（ffmpeg / ffprobe 個別）のミラー | `verify: zip`（zip の sha256 を照合）。GPG `.sig` 検証が望ましい |
+| ffmpeg (mac arm64) | `ffmpeg-mac.arm64` | osxexperts.net の Apple Silicon 静的ビルド（evermeet と同一作者）のミラー | `verify: binary`（公開値が**展開後バイナリ**の sha256 のため展開後に照合） |
+| ffmpeg (Linux) | `ffmpeg-linux` | BtbN の **n リリースビルド**（`linux64-gpl` / `linuxarm64-gpl` tar.xz、arch 別。ffmpeg-win と同一の不変 `autobuild-*` タグ）のミラー | tar.xz を取得して sha256 算出 |
 | danmaku2ass | `danmaku2ass` | git コミット SHA（`ref`） | 内容アドレス性で担保するため **sha256 検証対象外** |
 
 `danmaku2ass` の `repo` / `ref` は台帳を単一ソースとし、`download_binaries.py` の定数はここから読む。
@@ -82,15 +82,22 @@ python scripts/download_binaries.py --update
 
 - **更新時の信頼の確立**: 新しい sha256 は取得物から計算してそのまま採用しない。上流の署名・公開チェックサム（Deno `.sha256sum`）と照合する。BtbN（win / linux）は不変 `autobuild-*` タグのアセットを取得して sha256 を算出する（タグの不変性が参照の固定を担保）。チェックサム非公開の項目（evermeet）は GPG `.sig` 検証や別経路での再取得一致で TOFU を補完する。macOS arm64（osxexperts.net）はページが**展開後バイナリ**の sha256 を公開するため、展開後バイナリと公開値の一致を確認して登録する（`verify: binary`）。osxexperts は API・署名サイドカーが無いため週次自動追従の対象外とし、更新時はページの公開値を人手で確認する。ただし**ピンが古くなったことは週次で検知して知らせる**（検知はページ上の表示とピンの比較で、真正性は人が確認する。osxexperts は新版の公開時に旧版の zip を消すため、放置するとリリースビルドが 404 で壊れる。後述「[macOS arm64 のピンの古さの検知](#macos-arm64-のピンの古さの検知)」）。
 - **自動追従（週次）**: `.github/workflows/update-binaries.yml` が毎週 `scripts/refresh_pins.py` を実行し、上流最新を解決・検証して `bin/pins.json` を更新する PR を自動起票する（差分が無ければ PR は作らない）。検証根拠（旧→新・上流チェックサム照合結果）は PR 本文に出力されるため、レビュアは差分の確認だけで承認できる。
-- **手動での差し替え手順**: ①`scripts/refresh_pins.py` を実行（または手動で上流バージョン URL を確認）→ ②上流チェックサム／署名で真正性を確認 → ③`bin/pins.json` の `version` / `url` / `sha256` を更新 → ④PR でレビュー。重大 CVE 時は週次を待たず手動で実施する。
+- **手動での差し替え手順**: ①`scripts/refresh_pins.py` を実行（または手動で上流バージョン URL を確認）→ ②上流チェックサム／署名で真正性を確認 → ③`bin/pins.json` の `version` / `upstream_url`（配布元の URL）/ `sha256` を更新し、`url` も配布元の URL にしておく → ④PR でレビュー → ⑤マージ後の週次の実行（または手元の `refresh_pins.py --mirror-only`）がミラーして `url` をミラーに書き換える PR を作る。重大 CVE 時は週次を待たず手動で実施する。
 - **ffmpeg-win / ffmpeg-linux の不変ピン（ドリフト対策）**: BtbN の `latest` はローリングタグで、同一バージョン（例 `n8.1`）でも上流が再ビルドするたびに同名アセットの中身＝ sha256 が変わる。これを `pins.json` に固定するとリリース CI が sha256 不一致で失敗するため、**日付固定の不変 `autobuild-YYYY-MM-DD-HH-MM` タグ配下のアセット URL にピンする**。`refresh_pins.py` は `releases/latest` ではなく最新の `autobuild-*` リリースを解決し（`_select_latest_autobuild`）、その中の最新ブランチの gpl アセット（win: `ffmpeg-nX.Y.Z-<N>-g<hash>-win64-gpl-X.Y.zip`、linux: 同形式の `linux64-gpl` / `linuxarm64-gpl` tar.xz）を選んで不変 URL を書き込む（`_select_btbn_versioned_asset`）。**win と linux はリリース一覧の取得・タグ解決を `refresh_pins()` で 1 回だけ行い、解決済みリリースを両 refresher へ引数で渡すことで、同一実行内で必ず同一タグ・同一バージョンへ揃える**。linux の amd64 / arm64 もバージョントークンの一致を検証し、不一致・アセット欠落時は例外で中断する（fail-closed。その週の週次 refresh は PR 不作成で止まる）。新バージョン追従時もこの仕組みで自動的に新しい不変タグへ再ピンされる。johnvansickle.com（旧・Linux 取得元）は GitHub ランナーからの取得ブロックと上流更新停止のため #272 で廃止した。
 
-- **再ピンは「ffmpeg のバージョンが変わったとき」だけではない（週次で必ず行う）**: `refresh_pins.py` はバージョンの変化に関係なく、実行のたびに最新の `autobuild-*` タグへ再ピンする。これは意図的で、**BtbN が古い `autobuild-*` タグを削除するため**である。タグ自体は不変（＝中身がすり替わらない）だが**永続ではない**。観測した保持ポリシー（2026-08-04 時点）は「直近およそ 2 週間の日次ビルド＋それ以前は月 1 本」で、3 週間前の日次タグは実際に 404 になる。週次 cron で再ピンし続けることでピンが常に 7 日以内に保たれ、この保持期間を下回らない。
+- **再ピンは BtbN のタグの版が変わったときだけ（#419 で変更）**: 以前は、BtbN が古い `autobuild-*` タグを約 2 週間で消す（観測した保持ポリシーは 2026-08-04 時点で「直近およそ 2 週間の日次ビルド＋それ以前は月 1 本」）ため、版が変わらなくても毎週必ず最新の `autobuild-*` タグへ再ピンしていた（#290・#292）。#419 で ffmpeg を**このリポジトリの Release にミラー**するようにしたので（下の「[同梱バイナリのミラー](#同梱バイナリのミラー)」）、ピンはミラーのアセットを指し、BtbN がタグを消してもビルドは壊れない。そこで、**BtbN のタグの版**（`n9.1-7-gb19b76de55` の `n9.1`。`_btbn_tag_version`）が変わったときだけ取得して再ピンする。ブランチ上の commit が進んだだけでは再ピンしない（ユーザー確認）。
+### 同梱バイナリのミラー
 
-  したがって **「バージョンが変わらない限り再ピンしない」という最適化を入れてはならない**。ffmpeg のバージョンは数週間〜数ヶ月変わらないため、そうするとピン URL が約 2 週間後に 404 になり、`download_binaries.py` が取得に失敗してリリースビルドが壊れる。同一バージョンのまま sha256 だけが変わる更新 PR（例: #290 の翌日の #292）は無駄な差分ではなく、**ピン先を生存させるための正常な動作**である。
+ffmpeg / ffprobe（`ffmpeg-win`・`ffmpeg-linux`・`ffmpeg-mac.x86_64`・`ffmpeg-mac.arm64`）は、ピン更新のときに一度だけ配布元から取得し、**このリポジトリの Release にミラー**する（#419）。ビルド（`download_binaries.py`）はミラーのアセットだけを取得して sha256 を照合し、配布元へはアクセスしない。配布元の回数制限（evermeet.cx は GitHub のランナーに `429` と `Retry-After: 86400` を返したことがある。2026-12-01）と、BtbN の古いタグの削除の影響を受けないようにするため。deno は対象外（GitHub Releases のタグは消えず、制限にも当たっていない）。
 
-  裏を返すと、週次 cron が 2 週間以上止まるとピンが失効しうる。長期間ワークフローを止めた後は、リリース前に `update-binaries.yml` を手動実行してピンを更新すること。
-
+- **置き場**: Release を **prerelease** で作る（`releases/latest` に出ないので、アプリの更新通知と Latest の表示に影響しない）。タグは `bin-ffmpeg-<コンポーネント>-<版>`（例 `bin-ffmpeg-mac-x86_64-9.1`、`bin-ffmpeg-win-n9.1-7-gb19b76de55`）。`linux` は amd64・arm64、`mac-*` は ffmpeg・ffprobe を 1 つの Release に置く。アセットの名前は配布元のファイル名のまま。Release の本文に、GPL であること・配布元・対応ソースの入手先・各アセットの sha256 を書く。アプリの `v{version}` のタグとは接頭辞で分かれ、`release.yml` の version-gate（`refs/tags/v$version` の完全一致）とリリースノートの差分の起点にも影響しない（2026-12-02 に試しの prerelease を作って確かめた。#419 のタスクメモ）
+- **台帳**: `pins.json` の `url` はミラーのアセット、`upstream_url` は配布元の URL。`sha256` は今までどおり（zip / tar.xz の値、arm64 は展開後バイナリの値）
+- **ピン更新**（`refresh_pins.py`）: 配布元で版が変わったとき（BtbN はタグの版、evermeet は info API の版）だけ、配布元から取得して確かめ、ミラーにアセットを置いてから `pins.json` を書き換える。アセットが既にあれば置き直さず、sha256 が台帳と一致することだけ確かめる（一致しなければ失敗）。配布元からの取得も `download_binaries._download_retrying` を通る
+- **ミラーされていないピン**: `url` がミラーを指していないピン（arm64 を人手で更新した直後など）は、次のピン更新で `upstream_url`（無ければ `url`）から取得し、台帳の sha256 と照合してからミラーし、`url` を書き換える。ランナーが配布元に制限されているときは、手元のマシンから `uv run python scripts/refresh_pins.py --mirror-only` で同じことができる（`gh` の認証を使う。`pins.json` を書き換えるので、その差分を PR にする）
+- **古いアセット**: コンポーネントごとに、作成日時の新しい順に**直近 3 版**のミラーを残し、それより古いミラーの Release とタグをピン更新のたびに消す（`_MIRROR_KEEP`）。作業ツリーの `pins.json`（書き換え後）と main の `pins.json`（書き換え前）が指す版は、数にかかわらず消さない。`bin-ffmpeg-` で始まりコンポーネントの形に読めるタグだけを対象にする
+- **失敗の扱い**: ミラーの作成・照合に失敗したら、その週のピン更新は失敗で止める（`pins.json` は書かない）。ミラーした版は消えないので、止まってもビルドは壊れない
+- **ミラーが取れないとき**: ビルドは配布元へ取りに行かずに失敗する（取りに行くと、配布元の制限の問題が戻るため）
+- **トークン**: ワークフローでは `github.token`（`contents: write`）でアセットを置き、古いものを消す
 ## バージョン管理（単一ソース）
 
 アプリのバージョンは **`pyproject.toml` の `[project] version` を唯一のソース** とする。更新時はこの 1 箇所だけを書き換える。
@@ -193,11 +200,12 @@ gh attestation verify <ダウンロードしたファイル> --repo f8924919/yt-
 | 項目 | 内容 |
 |---|---|
 | トリガー | `schedule`（週次）+ `workflow_dispatch`（手動） |
-| 検証 | deno は上流 `.sha256sum` と照合。BtbN（win / linux）は最新の不変 `autobuild-*` タグのアセットを取得し sha256 算出（`latest` ローリングは使わない。win / linux は同一タグ・同一バージョンに揃える）、evermeet（mac x86_64）は info API のサイズ・GPG `.sig` 有無を確認（TOFU） |
+| 検証 | deno は上流 `.sha256sum` と照合。BtbN（win / linux）は最新の不変 `autobuild-*` タグのアセットを、タグの版が変わったときだけ取得し sha256 算出（`latest` ローリングは使わない。win / linux は同一タグ・同一バージョンに揃える）、evermeet（mac x86_64）は info API のサイズ・GPG `.sig` 有無を確認（TOFU） |
+| ミラー | ffmpeg を取得したら、このリポジトリの Release（prerelease）にアセットを置いてから `pins.json` をそのアセットに書き換える。ミラーされていないピンもミラーし、コンポーネントごとに直近 3 版より古いミラーを消す（前述「同梱バイナリのミラー」） |
 | 冪等性 | `bin/pins.json` に差分があるときだけ PR を作成（`peter-evans/create-pull-request`）。検証失敗時は例外で停止し PR を作らない |
 | 対象外 | danmaku2ass（git の SHA 固定のため）、macOS arm64 ffmpeg の再ピン（osxexperts.net・API/署名無しのため手動更新。古さの検知だけは行う。検知はページ上の表示とピンの比較で、真正性は人が確認する。次の行と後述） |
 | arm64 の古さの検知 | ページ上の Apple Silicon 版とピンを比べ、古い・検査できないときは PR は通常どおり作ったうえでジョブを失敗させる。見るのはページ上の表示とピンの一致だけで、zip の中身の真正性は人がページの公開 sha256 で確認する（後述） |
-| 権限 | `contents: write` / `pull-requests: write` |
+| 権限 | `contents: write`（ミラーの Release の作成・削除にも使う。Refresh pins に `GH_TOKEN` で渡す） / `pull-requests: write` |
 | PR 作成トークン | secret `PIN_UPDATE_TOKEN`（fine-grained PAT）。未設定時は `GITHUB_TOKEN` にフォールバックし、警告を出す（後述） |
 
 > **前提設定 1**: GITHUB_TOKEN で PR を作成する経路が残るため、リポジトリの Settings > Actions > General > **「Allow GitHub Actions to create and approve pull requests」を有効化**しておくこと。
@@ -207,9 +215,9 @@ gh attestation verify <ダウンロードしたファイル> --repo f8924919/yt-
 macOS arm64 の ffmpeg / ffprobe（`ffmpeg-mac.arm64`、取得元 osxexperts.net）は再ピンしないが、`refresh_pins.py` が毎回**古さの検査**をする（#412）。osxexperts は新版を公開すると旧版の zip を消すので、ピンが古いまま気づかないと次のリリースビルドが 404 で壊れる（v0.8.1 で実際に発生し、#411 で手で直した）。
 
 - **読み方**: osxexperts.net のトップページから、ツールごとに Apple Silicon 版の**リンクのファイル名**（`<tool><数字>arm.zip`）と**ボタン文言**（`Download <tool> <版> (Apple Silicon)`）の両方を読み、両者が一致したときだけその版と URL を採用する（`_parse_osxexperts_arm64`）。版は文言を正とし、リンクの数字は照合にだけ使う。osxexperts は末尾の `.0` を省いて名付けることがある（9.0 は `ffmpeg9arm.zip`、9.1 は `ffmpeg91arm.zip`）ので、版から `.` を除いたもの・末尾の `.0` を省いてから `.` を除いたもの、のどちらでも一致とする。ページとピンの版の比較も末尾の `.0` の有無を区別しない。Intel 版と `ffplay` のリンク・文言は拾わない。
-- **古いと判定する条件**: ページの版がピンの `version` と違う、ページの URL がピンの URL と違う、ピンの URL が 404 / 410 になる・別の URL へリダイレクトされる・zip でない応答を返す（HEAD、使えなければ先頭 1 バイトの Range GET で確かめ、本体は落とさない）、またはピンの sha256 がページの HTML に載っていない（同じファイル名のまま配布物が差し替わった可能性）。**x86_64（evermeet）との版の差は判定に使わない** — evermeet が先に新版を出し、osxexperts が追いつくまでの間は、差があってもピンは有効でビルドも壊れないため。差は PR 本文の状況欄に情報として出すだけにする。
+- **古いと判定する条件**: ページの版がピンの `version` と違う、ページの URL がピンの `upstream_url`（ミラー後の `url` はこのリポジトリのアセットなので、配布元の URL は `upstream_url` で比べる。#419）と違う、ピンの `upstream_url` が 404 / 410 になる・別の URL へリダイレクトされる・zip でない応答を返す（HEAD、使えなければ先頭 1 バイトの Range GET で確かめ、本体は落とさない）、またはピンの sha256 がページの HTML に載っていない（同じファイル名のまま配布物が差し替わった可能性）。**x86_64（evermeet）との版の差は判定に使わない** — evermeet が先に新版を出し、osxexperts が追いつくまでの間は、差があってもピンは有効でビルドも壊れないため。差は PR 本文の状況欄に情報として出すだけにする。
 - **検査できないとき**: ページの取得に失敗した、リンク・文言が見つからない・食い違う（ページの構造の変化、またはランナーへのブロック）、ピンの URL の確認がタイムアウト・5xx・接続失敗になった、検査の中で想定外の例外が出た、ときは「古い」とは別の「検査できなかった」警告にする。黙って通さない。ページの取得は、一時的な失敗（5xx・429・接続失敗・タイムアウト）のときだけ 10 秒・30 秒と待って計 3 回まで取得し直す（`_PAGE_RETRY_WAITS`）。手元でページ取得が HTTP 503 になったことがあり（状態コードで確かめたのは 1 回）、直後の取得はキャッシュから 200 だったので、キャッシュが切れたときの一時的な失敗とみられる。週次の実行はランナーからの初回アクセスで、この条件に当たりやすいと考えた。404 などは取得し直さない。取得し尽くしても失敗したときは、その週は失敗として知らせる（警告文に HTTP の状態コードを入れ、`workflow_dispatch` による再実行を促す）。
-- **知らせ方**: 警告があっても**他のピン（deno / win / linux / x86_64）の再ピンと PR 作成は止めない**（例外で止めると、BtbN の古いタグ削除で win / linux のピンまで失効するため。上の「再ピンは…」参照）。arm64 の検査は他のピンの再ピンより**先に**行い、警告を `--alerts-out` のファイルへ先に書き出す（他の配布元の障害で再ピンが例外になった週も、arm64 の警告が残る）。警告は PR 本文の先頭にも載せる。ワークフローは PR 作成の後の「Fail if arm64 pin needs attention」ステップ（`if: !cancelled()`）で、このファイルが空でなければ警告を 1 行ずつ `::error::` で出して**ジョブを失敗させる**。他のピンに変更が無く PR が作られない週も、PR 作成が失敗した週も、このステップは走る。Refresh pins が成功したのにファイルが無いときは、仕組みの不備として失敗させる。警告文には絞った値（版・URL・sha256・HTTP ステータス・例外の型名）と固定の文言だけを入れ、ページの HTML は流さない。
+- **知らせ方**: 警告があっても**他のピン（deno / win / linux / x86_64）の再ピンと PR 作成は止めない**（もともと BtbN の古いタグ削除で win / linux のピンまで失効するのを避けるためだった。ミラー後は失効しないが、他のピンの更新を arm64 の問題で止めない方針は変えない）。arm64 の検査は他のピンの再ピンより**先に**行い、警告を `--alerts-out` のファイルへ先に書き出す（他の配布元の障害で再ピンが例外になった週も、arm64 の警告が残る）。警告は PR 本文の先頭にも載せる。ワークフローは PR 作成の後の「Fail if arm64 pin needs attention」ステップ（`if: !cancelled()`）で、このファイルが空でなければ警告を 1 行ずつ `::error::` で出して**ジョブを失敗させる**。他のピンに変更が無く PR が作られない週も、PR 作成が失敗した週も、このステップは走る。Refresh pins が成功したのにファイルが無いときは、仕組みの不備として失敗させる。警告文には絞った値（版・URL・sha256・HTTP ステータス・例外の型名）と固定の文言だけを入れ、ページの HTML は流さない。
 - **直すまで毎週失敗する**: 意図どおりの挙動。失敗の通知を見たら、osxexperts.net のページで Apple Silicon 版の URL と公開 sha256（展開後バイナリの値）を確認して、`bin/pins.json` の `ffmpeg-mac.arm64` を手で更新する PR を出す（手順は上の「手動での差し替え手順」）。同じ PR で、テストのフィクスチャ `tests/data/osxexperts_arm64_<版>.html` を実物のページから切り出し直す（`tests/test_refresh_pins.py` の `test_real_pins_json_arm64_matches_fixture_page` が、実物のピンとフィクスチャの一致を見ている）。
 - **限定**: この検査は**ページ上の表示とピンの一致を見るだけ**で、zip の中身の真正性は確かめない。真正性は、更新のときに人がページの公開 sha256 で確認し、ビルド時に `download_binaries.py` が展開後の sha256 を照合することで担保する。
 
