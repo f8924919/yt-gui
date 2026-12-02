@@ -942,9 +942,9 @@ def test_mirror_body_btbn_names_license_upstream_source_and_sha():
 
 
 def test_mirror_body_btbn_without_commit_has_no_expiring_link():
-    """commit を引けなかったときも、消えるリンク（タグの tree）は書かない。
+    """`build_commit` が渡されなければ、消えるリンク（タグの tree）は書かない。
 
-    タグが消えた後の復旧などで起きる。
+    関数の契約の確認（呼び出し側は commit を引けなければ Release を作らずに止める）。
     """
     name = "f.zip"
     up = (
@@ -1826,6 +1826,31 @@ def test_mirror_unmirrored_recreate_stops_when_commit_unreadable(monkeypatch, tm
     mirror, _fetch, pins = _recreate_setup(monkeypatch, http_json)
     with pytest.raises(Exception):  # noqa: B017
         refresh_pins.mirror_unmirrored(pins, mirror, str(tmp_path))
+    assert not [c for c in mirror.writes() if c[0] == "create"]
+
+
+def test_mirror_unmirrored_recreate_stops_when_autobuild_tag_unknown(
+    monkeypatch, tmp_path
+):
+    """配布元の URL から autobuild タグを 1 つに決められなければ、作らずに止める。"""
+    mirror = FakeMirror()
+    token = "n9.1-7-gb19b76de55"
+    win, linux = _mirrored_btbn_pins(token, mirror)
+    del mirror.releases[refresh_pins._tag_of_url(win["url"])]
+    name = win["url"].rsplit("/", 1)[1]
+    rolling = f"https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/{name}"
+    win = dict(win, upstream_url=rolling)
+    contents = _btbn_contents(token)
+    monkeypatch.setattr(
+        refresh_pins, "_fetch", FakeFetch({rolling: contents[_BTBN_BASE + name]})
+    )
+    monkeypatch.setattr(
+        refresh_pins, "_http_json", lambda *a, **k: pytest.fail("API を呼んだ")
+    )
+    with pytest.raises(RuntimeError):
+        refresh_pins.mirror_unmirrored(
+            {"ffmpeg-win": win, "ffmpeg-linux": linux}, mirror, str(tmp_path)
+        )
     assert not [c for c in mirror.writes() if c[0] == "create"]
 
 
