@@ -91,7 +91,7 @@
 
 ## 変異 → red（C11）
 
-壊す前のコミット: **`ab71e1f`**（evaluator の指摘を受け、全変異をこの HEAD で取り直した。以前の記録は `a8ff295`・`1273a63`）。scratchpad の一度きりのスクリプトで、置換がちょうど 1 回当たることを確かめてから `tests/test_refresh_pins.py`・`tests/test_download_binaries.py`・`tests/test_update_binaries_workflow.py` を流し、`git checkout -- <file>` で戻して `git diff --quiet` を確かめた（無変異で green を先に確認）。全 29 個が red。M11 は `a8ff295` では生き残ったので、`1273a63` でタグの形が違う URL を拒む例を足した。M23〜M26 は、実装前から通っていた守りのテスト 4 本の red を示すために足した（evaluator の [欠陥] 1）。M27〜M29 は commit のリンクの修正（`64998c3`）の分。
+壊す前のコミット: **`a17b0d1`**（evaluator の 2 回目の指摘の修正の後、全変異をこの HEAD で取り直した。以前の記録は `a8ff295`・`1273a63`・`ab71e1f`）。scratchpad の一度きりのスクリプトで、置換がちょうど 1 回当たることを確かめてから `tests/test_refresh_pins.py`・`tests/test_download_binaries.py`・`tests/test_update_binaries_workflow.py` を流し、`git checkout -- <file>` で戻して `git diff --quiet` を確かめた（無変異で green を先に確認）。全 32 個が red。M11 は `a8ff295` では生き残ったので、`1273a63` でタグの形が違う URL を拒む例を足した。M23〜M26 は、実装前から通っていた守りのテスト 4 本の red を示すために足した（evaluator の [欠陥] 1）。M27〜M29 は commit のリンクの修正（`64998c3`）の分、M30〜M32 は復旧で Release を作り直す経路（`a17b0d1`。evaluator の 2 回目の [欠陥] 1）の分。
 
 | 変異 | 落ちたテスト |
 |---|---|
@@ -123,7 +123,10 @@
 | M26 GH_TOKEN が無くてもトークンを付ける | `http_json_without_token_sends_no_auth` |
 | M27 注釈付きタグを辿らない | `btbn_build_commit_annotated_tag_is_dereferenced` |
 | M28 commit でない object も受ける | `btbn_build_commit_rejects_unexpected` |
-| M29 ビルドスクリプトをタグで示す | `mirror_body_btbn_names_license_upstream_source_and_sha`・`mirror_body_btbn_without_commit_has_no_expiring_link`・`btbn_new_tag_version_refetches_and_mirrors_both` |
+| M29 ビルドスクリプトをタグで示す | `mirror_body_btbn_names_license_upstream_source_and_sha`・`mirror_body_btbn_without_commit_has_no_expiring_link`・`btbn_new_tag_version_refetches_and_mirrors_both`・`mirror_unmirrored_recreated_btbn_release_names_commit` |
+| M30 作り直しで commit を引かない | `mirror_unmirrored_recreated_btbn_release_names_commit`・`mirror_unmirrored_recreate_stops_when_commit_unreadable` |
+| M31 commit を引けなくても黙って作る | `mirror_unmirrored_recreate_stops_when_commit_unreadable` |
+| M32 Release があっても commit を引く | `mirror_unmirrored_existing_btbn_release_does_not_ask_commit`・`mirror_unmirrored_repairs_btbn_mirror_from_upstream`・`mirror_unmirrored_broken_asset_without_repair_fails` |
 
 ## 評価ゲート（evaluator）の指摘と閉じ方
 
@@ -131,11 +134,11 @@
 
 | 区分 | 指摘 | 閉じ方 | 証跡 |
 |---|---|---|---|
-| 欠陥 1 | 守りのテスト 4 本（`workflow_can_write_contents`・`github_token_is_not_exposed_to_whole_job`・`retry_after_unreadable_does_not_give_up`・`http_json_without_token_sends_no_auth`）の red が無い | この PR で直した（変異 M23〜M26） | 上の変異の表（`ab71e1f`） |
+| 欠陥 1 | 守りのテスト 4 本（`workflow_can_write_contents`・`github_token_is_not_exposed_to_whole_job`・`retry_after_unreadable_does_not_give_up`・`http_json_without_token_sends_no_auth`）の red が無い | この PR で直した（変異 M23〜M26） | 上の変異の表（記録時は `ab71e1f`、今は `a17b0d1` で取り直し） |
 | 欠陥 2 | BtbN の本文のビルドスクリプトのリンクが autobuild タグ（約 2 週間で消える） | ユーザー確認で commit のリンクに替えた。既にある win・linux の 2 つの Release の本文も `gh release edit` で書き直した（ビルドスクリプトの行は `…/tree/c749f2e6531ef8ff4b83c5babe7af739d5243aa6 （autobuild タグ autobuild-2026-11-30-12-45）`） | `64998c3`・`ab71e1f`。テストの red: `d501385` で 9 failed（`mirror_body_btbn_*` 2・`btbn_build_commit_*` 5・`btbn_new_tag_version_refetches_and_mirrors_both` 2）。変異 M27〜M29 |
 | 証跡 1 | C7 のドライランが未記録 | この PR で直した | 上の「ドライランの記録」 |
 | 証跡 2 | research §4 が未更新・C12 の docs-check が「未」 | この PR で直した | research §4 の表、C12 の行 |
-| 証跡 3 | 変異の記録が古いコミットのもの | この PR で直した（全部を `ab71e1f` で取り直した） | 上の変異の表 |
+| 証跡 3 | 変異の記録が古いコミットのもの | この PR で直した（全部を `ab71e1f` で取り直し、その後 `a17b0d1` で再度取り直した） | 上の変異の表 |
 | 証跡 4 | arm64 の限定句の欠け（build.md の復旧の手順・タスクメモ・ワークフローのコメント） | この PR で直した | build.md の復旧の手順、C13 の行・設計の `check_mirrors`、update-binaries.yml の最後のステップの前のコメント |
 | 証跡 5 | 初回の移行の記録が粗い | この PR で直した | 上の「初回の移行の記録」（時刻・動いたコードと `a8ff295` の違い） |
 
@@ -143,7 +146,7 @@
 
 | 区分 | 指摘 | 閉じ方 | 証跡 |
 |---|---|---|---|
-| 欠陥 1 | 復旧で BtbN の Release を作り直す経路（`_btbn_commit_for_new_release`）にテストが無い。commit を引けないと黙って commit 無しの本文で作る | テストを足し、引けなければ止めるように直した（週次の経路と同じ扱い。この fallback は設計外で足したもので、仕様の「失敗の扱い」に揃えた） | 下の変異 M30〜M32。テストの red: `a5be68d` で `mirror_unmirrored_recreate_stops_when_commit_unreadable` が FAILED（他の 2 本は守りで、変異で red を示した） |
+| 欠陥 1 | 復旧で BtbN の Release を作り直す経路（`_btbn_commit_for_new_release`）にテストが無い。commit を引けないと黙って commit 無しの本文で作る | テストを足し、引けなければ止めるように直した（週次の経路と同じ扱い。この fallback は設計外で足したもので、仕様の「失敗の扱い」に揃えた） | `a17b0d1`、上の変異 M30〜M32。テストの red: `a5be68d` で `mirror_unmirrored_recreate_stops_when_commit_unreadable` が FAILED（他の 2 本は守りで、変異で red を示した） |
 | 証跡 1 | arm64 の限定句の欠け（タスクメモの「実装時の判断」・ワークフローのコメント） | この PR で直した | 「実装時の判断」の壊れたアセットの行、update-binaries.yml の最後のステップの前のコメント |
 
 ## 訂正ログ
@@ -153,7 +156,7 @@
 
 ## 次にやること
 
-- evaluator の指摘をすべて閉じた（[欠陥] 2 件を直したので再評価が要る。上の表を渡して「ここから確認を始める」）
+- evaluator の 2 回目の指摘を閉じた（`a17b0d1`）。[欠陥] を直したので再評価が要る（2 回目の表を渡す）
 - 再評価が PASS なら archive 移動 → push → PR
 
 訂正ログ: 0 件
