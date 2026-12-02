@@ -307,3 +307,30 @@ def test_fail_step_script_behaviour(
     assert len(errors) == expected_errors, proc.stdout
     if content:
         assert errors == [f"::error::{ln}" for ln in content.splitlines()]
+
+
+# --- ミラー（#419）: Refresh pins に GH_TOKEN を渡す ---------------------------
+# 仕様: docs/build.md「同梱バイナリのピン自動更新（GitHub Actions）」の権限の行。
+
+
+def _refresh_step(steps: list[dict[str, Any]]) -> dict[str, Any]:
+    matched = [s for s in steps if "scripts/refresh_pins.py" in str(s.get("run", ""))]
+    assert len(matched) == 1, "Refresh pins ステップが 1 つだけ存在すること"
+    return matched[0]
+
+
+def test_refresh_step_gets_github_token(steps: list[dict[str, Any]]) -> None:
+    """ミラーの Release の作成・削除に使うトークンを Refresh pins に渡す（C10）。"""
+    env = _refresh_step(steps).get("env") or {}
+    assert env.get("GH_TOKEN") == "${{ github.token }}"
+
+
+def test_github_token_is_not_exposed_to_whole_job(workflow: dict[str, Any]) -> None:
+    """トークンはジョブ全体の env に載せない（uv sync などへ渡さない）。"""
+    env = workflow["jobs"]["refresh"].get("env") or {}
+    assert "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env
+
+
+def test_workflow_can_write_contents(workflow: dict[str, Any]) -> None:
+    perms = workflow["jobs"]["refresh"].get("permissions") or workflow["permissions"]
+    assert perms["contents"] == "write"

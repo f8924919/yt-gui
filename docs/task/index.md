@@ -28,4 +28,3 @@
 | Issue | 概要 | 着手時に読むもの |
 |---|---|---|
 | [#39](https://github.com/f8924919/yt-gui/issues/39) | 配布バイナリのコード署名・公証（Windows Authenticode / macOS 公証） | [build.md](../build.md) |
-| [#419](https://github.com/f8924919/yt-gui/issues/419) | 同梱バイナリをこのリポジトリの Release に置き、ビルドが配布元へアクセスしないようにする（evermeet.cx の 24 時間の 429 への対策） | [build.md](../build.md)・[binary-supply-chain.md](../research/binary-supply-chain.md) §4・§5・[413-download-retry-after.md](archive/413-download-retry-after.md) |

@@ -125,6 +125,8 @@ _THROTTLE_WAITS_SEC = (30.0, 60.0, 120.0, 120.0)
 _THROTTLE_MAX_WAIT_SEC = 120.0
 # 429 / 503 のときの取得の最大回数（待ちの列の長さから導く）
 _THROTTLE_ATTEMPTS = len(_THROTTLE_WAITS_SEC) + 1
+# Retry-After がこれを超えたら取り直さない（待っても回復しない制限。#419）
+_THROTTLE_GIVE_UP_SEC = 600.0
 
 
 def _is_throttle(exc: BaseException) -> bool:
@@ -184,7 +186,8 @@ def _download_retrying(
 
     - `PinConfigError`（台帳の設定エラー）は取り直さず即時に送出する。
     - 429 / 503 は `_THROTTLE_ATTEMPTS` 回まで取得し、既定の待ちと Retry-After の
-      長いほう（`_THROTTLE_MAX_WAIT_SEC` で切る）だけ待つ。
+      長いほう（`_THROTTLE_MAX_WAIT_SEC` で切る）だけ待つ。Retry-After が
+      `_THROTTLE_GIVE_UP_SEC` を超えたら、取り直さずにその場で送出する。
     - それ以外の失敗（他の HTTP エラー・接続失敗・timeout・`check` の失敗）は
       `retries` 回まで取得し、`backoff_initial_sec` からの指数バックオフで待つ。
 
@@ -224,12 +227,14 @@ def _download_retrying(
             raw = _retry_after_raw(exc)
             if isinstance(exc, urllib.error.HTTPError):
                 exc.close()
+            too_long = False
             if _is_throttle(exc):
                 throttled += 1
-                give_up = throttled >= _THROTTLE_ATTEMPTS
+                hinted = _retry_after_sec(exc, now) or 0.0
+                too_long = hinted > _THROTTLE_GIVE_UP_SEC
+                give_up = too_long or throttled >= _THROTTLE_ATTEMPTS
                 wait = 0.0
                 if not give_up:
-                    hinted = _retry_after_sec(exc, now) or 0.0
                     wait = min(
                         max(hinted, _THROTTLE_WAITS_SEC[throttled - 1]),
                         _THROTTLE_MAX_WAIT_SEC,
@@ -247,6 +252,11 @@ def _download_retrying(
                 f" 状態={status} Retry-After={raw}"
                 f" 次の待ち={'なし' if give_up else f'{wait:g} 秒'}"
             )
+            if too_long:
+                print(
+                    f"  [{label}] Retry-After={raw} が"
+                    f" {_THROTTLE_GIVE_UP_SEC:g} 秒を超えるため取り直さない"
+                )
             if give_up:
                 print(
                     f"  [{label}] 取得を断念: 最後の状態={status}"
