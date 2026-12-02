@@ -292,7 +292,7 @@ def _mirror_body(
         )
         repo = "https://github.com/BtbN/FFmpeg-Builds"
         link = f"{repo}/tree/{build_commit}" if build_commit else repo
-        named = f"（autobuild タグ {'・'.join(tags)}）" if tags else ""
+        named = f" （autobuild タグ {'・'.join(tags)}）" if tags else ""
         lines.append(f"- ビルドスクリプト（BtbN/FFmpeg-Builds）: {link}{named}")
     elif component == "mac-x86_64":
         lines.append("- 配布元が示すソースの案内: https://evermeet.cx/ffmpeg/")
