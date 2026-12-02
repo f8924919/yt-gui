@@ -9,19 +9,19 @@
 
 ## 進捗
 
-- [ ] C1 ミラーの Release（bin- のタグ・prerelease・配布元のファイル名・本文のライセンス案内） — 証跡: 未
-- [ ] C2 版が変わったときだけ（BtbN はタグの版・evermeet は info API の版・同じ版なら取得しない） — 証跡: 未
-- [ ] C3 冪等（アセットがあれば置き直さず sha256 を照合・不一致は失敗） — 証跡: 未
-- [ ] C4 ミラーされていないピンのミラー（台帳の sha256 で照合・arm64 は展開後・手元からの実行・初回の移行の記録） — 証跡: 未
-- [ ] C5 arm64 の古さの検査が upstream_url と比べる — 証跡: 未
-- [ ] C6 古いアセット（直近 3 版・作業ツリーと main の pins が指す版は残す・bin-ffmpeg- 以外は対象外） — 証跡: 未
-- [ ] C7 ビルドは配布元へアクセスしない（実物の pins の URL・ドライランのログ） — 証跡: 未
-- [ ] C8 アプリのリリース・更新通知に影響しない（事前の確認・移行後の releases/latest） — 証跡: 未
-- [ ] C9 Retry-After が 600 秒を超えたら諦める（境界・ピン更新の取得も同じリトライ） — 証跡: 未
-- [ ] C10 トークン（Refresh pins に GH_TOKEN・contents: write） — 証跡: 未
-- [ ] C11 テスト先行と変異 → red — 証跡: 未
-- [ ] C12 docs（「毎週必ず再ピン」の書き換えと伝播・404 の記述・人手の更新の手順） — 証跡: 未
-- [ ] C13 ミラーの点検と復旧（有無・state・digest の確認・--mirror-only での復旧・docs の手順） — 証跡: 未
+- [x] C1 ミラーの Release（bin- のタグ・prerelease・配布元のファイル名・本文のライセンス案内） — 証跡: `test_mirror_tag_*`・`test_parse_mirror_tag*`・`test_mirror_body_*`・`test_mirror_create_makes_prerelease_without_assets`・`test_ensure_mirrored_creates_prerelease_and_uploads`。実物: 移行で 4 つの prerelease を作成（下の「初回の移行の記録」）
+- [x] C2 版が変わったときだけ（BtbN はタグの版・evermeet は info API の版・同じ版なら取得しない） — 証跡: `test_btbn_tag_version*`・`test_btbn_same_tag_version_does_not_fetch`・`test_btbn_new_tag_version_refetches_and_mirrors_both`・`test_evermeet_same_version_does_not_fetch_or_touch_pin`・`test_evermeet_new_version_fetches_and_mirrors`。変異 M1・M2・M4
+- [x] C3 冪等（アセットがあれば置き直さず sha256 を照合・不一致は失敗） — 証跡: `test_ensure_mirrored_*`（冪等・足りない分だけ置く・壊れていれば失敗・下書きがあれば止まる・置いた後に読み直す）。実物: 2 回目の移行で既存の 3 つを置き直さなかった。変異 M5・M6・M14
+- [x] C4 ミラーされていないピンのミラー（台帳の sha256 で照合・arm64 は展開後・手元からの実行・初回の移行の記録） — 証跡: `test_btbn_refetches_when_either_pin_is_not_mirrored`・`test_mirror_only_*`・`test_mirror_unmirrored_*`・`test_main_mirror_only_and_force_btbn_flags`。初回の移行の記録（下）。変異 M3・M17・M22
+- [x] C5 arm64 の古さの検査が upstream_url と比べる — 証跡: `test_check_arm64_compares_upstream_url_after_mirroring`・`test_check_arm64_upstream_url_differing_from_page_is_stale`・`test_real_pins_json_arm64_matches_fixture_page`（移行後の実物）。変異 M15
+- [x] C6 古いアセット（直近 3 版・作業ツリーと main の pins が指す版は残す・bin-ffmpeg- 以外は対象外） — 証跡: `test_select_prunable_*`（5）・`test_prune_old_mirrors_*`（4）・`test_main_prunes_only_on_main_after_writing_pins`・`test_main_does_not_prune_elsewhere`。変異 M7〜M10・M19
+- [ ] C7 ビルドは配布元へアクセスしない（実物の pins の URL・ドライランのログ） — 証跡: `test_pins_json_is_valid_and_complete`（実物の 7 つの url がミラー）。ドライラン: 未
+- [x] C8 アプリのリリース・更新通知に影響しない（事前の確認・移行後の releases/latest） — 証跡: 事前の確認（上）・移行後の `releases/latest` は `v0.8.2`（初回の移行の記録）
+- [x] C9 Retry-After が 600 秒を超えたら諦める（境界・ピン更新の取得も同じリトライ） — 証跡: `test_throttle_give_up_constant`・`test_retry_after_at_limit_still_retries`・`test_retry_after_over_limit_gives_up_immediately`・`test_retry_after_unreadable_does_not_give_up`・`test_over_limit_on_later_attempt_gives_up_then`・`test_fetch_goes_through_download_retrying`。変異 M20・M21
+- [x] C10 トークン（Refresh pins に GH_TOKEN・contents: write） — 証跡: `test_refresh_step_gets_github_token`・`test_github_token_is_not_exposed_to_whole_job`・`test_workflow_can_write_contents`・`test_http_json_sends_token_only_to_github_api`。変異 M18
+- [x] C11 テスト先行と変異 → red — 証跡: 上の「テスト先行の red」と下の「変異 → red」
+- [ ] C12 docs（「毎週必ず再ピン」の書き換えと伝播・404 の記述・人手の更新の手順） — 証跡: build.md（復旧の手順）・pins.json の comment・モジュールの docstring（`test_module_docstring_drops_weekly_forced_repin`）。docs-check: 未
+- [x] C13 ミラーの点検と復旧（有無・state・digest の確認・--mirror-only での復旧・docs の手順） — 証跡: `test_check_mirrors_*`（6）・`test_run_checks_and_writes_alerts_before_refresh`・`test_build_summary_mirror_alert_has_guidance`・`test_mirror_unmirrored_reuploads_missing_asset_from_upstream`・`test_mirror_unmirrored_repairs_btbn_mirror_from_upstream`。変異 M16
 
 ## 事前の確認（2026-12-02、ユーザーの了承を得て実施）
 
@@ -83,6 +83,35 @@
   - `pins.json` の 7 つの `url` がミラーに、`upstream_url` に配布元の URL が入った（`version`・`sha256` は変わらない）。作った後の `releases/latest` は `v0.8.2`
   - 移行中に、`main()` が Windows で `pins.json` を CRLF で書くこと（既存の挙動）に気づき、LF で書くよう直した
 
+## 変異 → red（C11）
+
+壊す前のコミット: M1〜M10・M12〜M22 は `a8ff295`、M11 は `1273a63`（M11 が `a8ff295` で生き残ったので、タグの形が違う URL を拒む例を足した）。scratchpad の一度きりのスクリプトで、置換がちょうど 1 回当たることを確かめてから `tests/test_refresh_pins.py`・`tests/test_download_binaries.py`・`tests/test_update_binaries_workflow.py` を流し、`git checkout -- <file>` で戻して `git diff --quiet` を確かめた（無変異で green を先に確認）。全 22 個が red。
+
+| 変異 | 落ちたテスト |
+|---|---|
+| M1 タグの版を取り出さず全体を返す | `btbn_same_tag_version_does_not_fetch`・`btbn_tag_version` |
+| M2 タグの版が違っても取り直さない | `btbn_new_tag_version_refetches_and_mirrors_both`・`btbn_refetches_when_linux_version_differs_from_win`・`btbn_mirror_failure_stops`・`btbn_linux_arch_version_mismatch_raises` |
+| M3 ミラーされていなくても取り直さない | `btbn_refetches_when_either_pin_is_not_mirrored`・`mirror_only_refetches_unmirrored_btbn` |
+| M4 evermeet の版が同じでも取得する | `evermeet_same_version_does_not_fetch_or_touch_pin` |
+| M5 digest を比べない | `check_mirrors_reports_problem`・`ensure_mirrored_fails_on_broken_asset_without_repair`・`ensure_mirrored_repair_replaces_only_broken_asset`・`ensure_mirrored_verifies_after_upload`・`mirror_unmirrored_broken_asset_without_repair_fails`・`mirror_unmirrored_repairs_btbn_mirror_from_upstream` |
+| M6 state を見ない | `check_mirrors_arm64_checks_presence_and_state`・`check_mirrors_reports_problem` |
+| M7 残す数を 1 つ減らす | `select_prunable_*`（5）・`prune_old_mirrors_deletes_and_protects_main_pins` |
+| M8 protected を無視する | `select_prunable_keeps_protected_even_if_old`・`prune_old_mirrors_deletes_and_protects_main_pins` |
+| M9 公開日時の古い順に並べる | `select_prunable_keeps_newest_three_per_component`・`select_prunable_keeps_protected_even_if_old`・`select_prunable_orders_by_published_at_not_name`・`prune_old_mirrors_deletes_and_protects_main_pins`・`prune_old_mirrors_delete_failure_is_warning` |
+| M10 main の pins を守らない | `prune_old_mirrors_deletes_and_protects_main_pins` |
+| M11 ミラーの URL の判定でタグの形を見ない | `is_mirror_url_rejects_others`（`1273a63` で足した例） |
+| M12 内容 id の桁数を 7〜9 で受ける | `parse_mirror_tag_rejects_other_forms` |
+| M13 内容 id を名前順でなくつなぐ | `content_id_multiple_assets_hashes_shas_in_name_order` |
+| M14 repair でなくても壊れたアセットを置き直す | `ensure_mirrored_fails_on_broken_asset_without_repair`・`mirror_unmirrored_broken_asset_without_repair_fails` |
+| M15 arm64 の古さの検査で url と比べる | `check_arm64_compares_upstream_url_after_mirroring`・`check_arm64_upstream_url_differing_from_page_is_stale`・`real_pins_json_arm64_matches_fixture_page` |
+| M16 arm64 の digest も台帳と比べる | `check_mirrors_arm64_does_not_compare_digest_with_binary_sha`・`check_mirrors_ok`・`check_mirrors_reports_problem` |
+| M17 mac の取得物を台帳と照合しない | `mirror_unmirrored_fails_on_ledger_mismatch` |
+| M18 トークンをどこにでも付ける | `http_json_sends_token_only_to_github_api` |
+| M19 削除を main 以外でもする | `main_does_not_prune_elsewhere` |
+| M20 Retry-After の閾値を「以上」にする | `retry_after_at_limit_still_retries`・`throttle_wait_cap_applies_to_http_date` |
+| M21 閾値を超えても取り直す | `retry_after_over_limit_gives_up_immediately`・`over_limit_on_later_attempt_gives_up_then` |
+| M22 取得前の版の揃いを見ない | `btbn_linux_arch_version_mismatch_raises` |
+
 ## 訂正ログ
 
 | 日付 | 誤って書いたこと | 正しくは | 原因と再発防止 |
@@ -90,9 +119,7 @@
 
 ## 次にやること
 
-- 設計は確定（a66476b。design-review 済み）。ここから再開する
-- テスト先行: `tests/test_refresh_pins.py`（純関数 `_btbn_tag_version`・`_content_id`・`_mirror_tag`・`_parse_mirror_tag`・`_is_mirror_url`・`_tag_of_url`・`_select_prunable`、偽の `Mirror` での refresher・win / linux の同期・`mirror_unmirrored`・`check_mirrors`・`check_ffmpeg_mac_arm64` の `upstream_url`）、`tests/test_download_binaries.py`（`_THROTTLE_GIVE_UP_SEC` の境界 600 / 601 / 86400 / 日付 / 読めない値、`test_pins_json_is_valid_and_complete` の URL の前提）、`tests/test_update_binaries_workflow.py`（GH_TOKEN）。実装前の red を記録する
-- 実装 → 変異 → red → `/verify-gate` → archive 移動 → PR
-- マージ後: 手元から `--mirror-only` で初回の移行（BtbN の今のピンは 12 月中旬に消えるが、最新の autobuild から取り直すので期限は無い）→ その PR → ドライランで C7、`releases/latest` で C8
+- 実装・初回の移行・変異 → red まで済んだ（`a8ff295`・`1273a63`）。ここから再開する
+- `/verify-gate`（verify → docs-check → evaluator）→ archive 移動 → push → リリースのドライラン（C7: 4 OS のビルドと取得先のログ）→ PR
 
 訂正ログ: 0 件
