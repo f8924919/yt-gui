@@ -893,6 +893,9 @@ def test_tag_of_url_and_is_mirror_url():
         "https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip",
         "https://www.osxexperts.net/ffmpeg91arm.zip",
         _MIRROR_BASE + "v0.8.2/yt-gui.zip",
+        # 接頭辞は合うがタグの形が違う（将来のコンポーネント・桁数違い）
+        _MIRROR_BASE + "bin-ffmpeg-win-arm64-n9.1-0123abcd/f.zip",
+        _MIRROR_BASE + "bin-ffmpeg-win-n9.1-0123abc/f.zip",
         _MIRROR_BASE + "bin-ffmpeg-win-n9.1-0123abcd/",
         _MIRROR_BASE + "bin-ffmpeg-win-n9.1-0123abcd/a/b.zip",
         "https://github.com/other/yt-gui/releases/download/"
