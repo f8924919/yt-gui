@@ -46,6 +46,83 @@
 - `Location` の実物は相対パス（`/download/macos/arm64/1795207104_9.1/ffmpeg.zip`）
 - 対応 OS との整合: アプリは macOS 12 以上（`docs/spec/overview.md:50`）。osxexperts 版は minos 13.0 で食い違っていた。martin-riedl.de 版は 12.0
 
+## 証跡（2026-12-16）
+
+### 実装前の red（テスト先行。基点 `2f261b4`）
+
+`implementer` 2 本の報告にある実際の出力。数は pytest の集計行。
+
+- A（`refresh_pins`・`download_binaries`・`update-binaries.yml`）: `77 failed, 257 passed, 9 errors`。
+  - 新しい名前が無いことでの AttributeError が多い（`_MR_LATEST` で 52 本）。
+  - 狙った検査で落ちたもの:
+    - 未知の `verify` の `DID NOT RAISE ValueError`（3 本）
+    - arm64 の zip 照合の `BadZipFile`（3 本）
+    - `DID NOT RAISE PinConfigError`（1 本）
+    - NOTICES・ミラーの本文・`arm_note`・まとめの文言の不一致
+    - 「Fail if pins need attention」のステップが無い（9 ERROR）
+  - 実装前から通っていたもの（特性の確認）: D1・D2・V2・V3・警告なしのまとめ・ミラーのヒントが付かない警告。
+- B（`check_mac_ffmpeg`・ワークフロー）:
+  - `tests/test_check_mac_ffmpeg.py` は収集時に `FileNotFoundError`（スクリプトが無い）。
+  - `tests/test_release_workflow.py` は 2 件が `assert 0 == 1`（ステップが無い）。
+  - `tests/test_check_mac_ffmpeg_workflow.py` は 6 件が setup で `FileNotFoundError`。
+
+### 実装後
+
+コミット `408e8c9`（実装）と `5bdc19b`（変異で生き残った 2 つを落とすテスト）。全体の `uv run pytest -q -rs` は `1312 passed`、ruff・format・mypy は通過（408e8c9 の時点で主エージェントが実行）。
+
+### 変異 → red（C12）
+
+方法:
+- ハーネスは scratchpad の使い捨てのスクリプト。各変異では、対象の 1 か所がちょうど 1 回現れることを確かめてから置き換え、該当のテストファイルを pytest で流す。
+- 流した後は `git checkout --` で戻し、`git diff --quiet` で戻ったことを確かめる。
+- 当たらない・収集 0 件・戻せないときは止める。最初の回は 7a で「対象 0 件」で止まった（CRLF の作業コピーのため。LF に直して最初からやり直した）。
+- 無変異の green は先に確かめた（各ファイルの passed: check_mac_ffmpeg 55・そのワークフロー 6・download_binaries 91・refresh_pins 234・release 3）。
+
+初回で生き残ったもの（テストを足して `5bdc19b`）:
+- 3b（`_fetch_verified` から照合を外す）。他のテストが `_fetch_verified` を偽物にしていたため。
+- 1b の片方（`pin_other_host` は正規表現で先に弾かれ、ホストの検査が効くのは相対の URL だけだった）。
+
+下の表は `5bdc19b` での結果で、34 個すべてが red、どれも狙ったテストを含む。
+
+壊す前のコミット: `5bdc19b`
+
+| # | 観点 | ファイル | 結果 | 落ちたテスト | 狙ったテストを含む |
+|---|---|---|---|---|---|
+| 1a | (1) ピンと最新の比較 | `scripts/refresh_pins.py` | red（22 件） | test_arm64_new_build_same_version_is_taken, test_arm64_new_version_is_taken, test_arm64_versions_are_compared_numerically, test_arm64_mismatch_resolved_by_one_reread, test_arm64_failure_skips_arm64_with_one_single_line_alert[draft_mirror], test_arm64_failure_skips_arm64_with_one_single_line_alert[rollback] ほか 16 件 | ○ |
+| 1b | (1) ピンの upstream_url の形 | `scripts/refresh_pins.py` | red（2 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[pin_relative], test_arm64_failure_skips_arm64_with_one_single_line_alert[pin_tool_swapped] | ○ |
+| 1c | (1) Location の完全一致 | `scripts/refresh_pins.py` | red（3 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[other_host], test_arm64_failure_skips_arm64_with_one_single_line_alert[protocol_relative], test_arm64_alert_hides_location_but_keeps_state | ○ |
+| 1d | (1) Location のツール名 | `scripts/refresh_pins.py` | red（1 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[other_tool] | ○ |
+| 2 | (2) ffmpeg と ffprobe の食い違い | `scripts/refresh_pins.py` | red（3 件） | test_arm64_mismatch_unresolved_is_skipped, test_arm64_mismatch_resolved_by_one_reread, test_arm64_failure_skips_arm64_with_one_single_line_alert[unresolved] | ○ |
+| 3a | (3) .sha256 のファイル名 | `scripts/refresh_pins.py` | red（1 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[sha_file_wrong_name] | ○ |
+| 3b | (3) zip の照合（_fetch_verified） | `scripts/refresh_pins.py` | red（1 件） | test_fetch_verified_checks_sha256_of_the_download | ○ |
+| 3c | (3) 照合に渡す期待値 | `scripts/refresh_pins.py` | red（11 件） | test_arm64_new_build_same_version_is_taken, test_arm64_new_version_is_taken, test_arm64_versions_are_compared_numerically, test_arm64_mismatch_resolved_by_one_reread, test_arm64_accepts_absolute_location, test_arm64_retries_transient_sha_file_then_takes ほか 5 件 | ○ |
+| 4a | (4) 巻き戻し | `scripts/refresh_pins.py` | red（2 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[rollback], test_arm64_rollback_alert_says_so | ○ |
+| 4b | (4) 版の後退 | `scripts/refresh_pins.py` | red（2 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[version_down], test_arm64_version_down_fetches_nothing | ○ |
+| 4c | (4) 同じ ID で別の版 | `scripts/refresh_pins.py` | red（1 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[same_id_other_version] | ○ |
+| 5a | (5) 未知の verify | `scripts/refresh_pins.py` | red（4 件） | test_verify_of_rejects_unknown_value, test_check_mirrors_unknown_verify_raises_instead_of_alerting, test_check_mirrors_unknown_verify_raises_even_if_unmirrored, test_mirror_unmirrored_unknown_verify_raises | ○ |
+| 5b | (5) check_mirrors の分岐 | `scripts/refresh_pins.py` | red（3 件） | test_check_mirrors_arm64_zip_compares_digest, test_check_mirrors_unknown_verify_raises_instead_of_alerting, test_check_mirrors_unknown_verify_raises_even_if_unmirrored | ○ |
+| 5c | (5) mirror_unmirrored の分岐 | `scripts/refresh_pins.py` | red（3 件） | test_check_mirrors_arm64_zip_compares_digest, test_mirror_unmirrored_arm64_zip_checks_zip_sha, test_mirror_unmirrored_arm64_zip_mismatch_fails | ○ |
+| 5d | (5) 取得側の未知の verify | `scripts/download_binaries.py` | red（1 件） | test_mac_arm64_unknown_verify_fails_before_any_download | ○ |
+| 6a | (6) arm64 の警告を加える | `scripts/refresh_pins.py` | red（3 件） | test_run_follows_arm64_then_checks_mirrors_then_writes_alerts_then_refreshes, test_run_arm64_failure_writes_alert_and_still_refreshes, test_run_arm64_alert_survives_refresh_failure | ○ |
+| 6b | (6) 失敗を警告に変える | `scripts/refresh_pins.py` | red（33 件） | test_arm64_mismatch_unresolved_is_skipped, test_arm64_failure_skips_arm64_with_one_single_line_alert[http_503_exhausted], test_arm64_failure_skips_arm64_with_one_single_line_alert[no_location], test_arm64_failure_skips_arm64_with_one_single_line_alert[other_arch], test_arm64_failure_skips_arm64_with_one_single_line_alert[other_host], test_arm64_failure_skips_arm64_with_one_single_line_alert[other_tool] ほか 27 件 | ○ |
+| 6c | (6) 警告を再ピンより先に書く | `scripts/refresh_pins.py` | red（6 件） | test_run_follows_arm64_then_checks_mirrors_then_writes_alerts_then_refreshes, test_run_writes_empty_alerts_file_when_no_alerts, test_run_arm64_failure_writes_alert_and_still_refreshes, test_run_arm64_success_then_refresh_failure_keeps_empty_alerts_file, test_run_arm64_alert_survives_refresh_failure, test_main_writes_pins_json_when_arm64_is_taken | ○ |
+| 6d | (6) 取り込んだ arm64 を再ピンへ渡す | `scripts/refresh_pins.py` | red（2 件） | test_run_takes_arm64_into_a_copy_and_reports_it_first, test_main_writes_pins_json_when_arm64_is_taken | ○ |
+| 7a | (7) 要件式の Team ID | `scripts/check_mac_ffmpeg.py` | red（2 件） | test_k4_requirement_expression[KU3N25YGLU], test_k4_requirement_expression[ABCDE12345] | ○ |
+| 7b | (7) Team ID の照合 | `scripts/check_mac_ffmpeg.py` | red（1 件） | test_k5_team_identifier_mismatch[other] | ○ |
+| 7c | (7) Team ID は stderr から | `scripts/check_mac_ffmpeg.py` | red（1 件） | test_k6_team_identifier_only_on_stdout_is_not_enough | ○ |
+| 7d | (7) codesign --verify の失敗 | `scripts/check_mac_ffmpeg.py` | red（1 件） | test_k3_verify_failure | ○ |
+| 8a | (8) コーデックの違い | `scripts/check_mac_ffmpeg.py` | red（3 件） | test_k11_wrong_codec[mp4-mpeg4\naac\n], test_k11_wrong_codec[mp3-mp2\n], test_k11_wrong_codec[flac-pcm_s16le\n] | ○ |
+| 8b | (8) 変換の失敗 | `scripts/check_mac_ffmpeg.py` | red（7 件） | test_k10_version_step[nonzero], test_k11_probe_failure_is_reported, test_k12_conversion_failure[mp4-mp4], test_k12_conversion_failure[mp3-mp3], test_k12_conversion_failure[flac-flac], test_k12_conversion_failure[ass_sub-ass] ほか 1 件 | ○ |
+| 8c | (8) ass= の描画の有無 | `scripts/check_mac_ffmpeg.py` | red（2 件） | test_k13_same_frames_means_no_subtitle, test_k13_comment_lines_do_not_count_as_difference | ○ |
+| 8d | (8) 書体の解決の失敗 | `scripts/check_mac_ffmpeg.py` | red（3 件） | test_k14_font_trouble_fails[fontconfig], test_k14_font_trouble_fails[fontselect_failed], test_k14_font_trouble_fails[mixed] | ○ |
+| 8e | (8) -version | `scripts/check_mac_ffmpeg.py` | red（1 件） | test_k10_version_step[no_banner] | ○ |
+| 9a | (9) arm64 のみ | `scripts/check_mac_ffmpeg.py` | red（2 件） | test_k7_not_arm64_only[universal], test_k7_not_arm64_only[x86_64] | ○ |
+| 9b | (9) minos の上限 | `scripts/check_mac_ffmpeg.py` | red（3 件） | test_k9_minos_above_floor_or_unreadable[13.0], test_k9_minos_above_floor_or_unreadable[12.1], test_k9_minos_above_floor_or_unreadable[12.0.1] | ○ |
+| 9c | (9) LC_BUILD_VERSION の後の minos | `scripts/check_mac_ffmpeg.py` | red（2 件） | test_k18_parse_minos_ignores_lines_before_build_version, test_k18_parse_minos_requires_exact_cmd_line | ○ |
+| 9d | (9) ランナーの arch | `scripts/check_mac_ffmpeg.py` | red（2 件） | test_k2_non_arm64_runner_fails_before_anything[x86_64], test_k2_non_arm64_runner_fails_before_anything[AMD64] | ○ |
+| W1 | (8) release.yml の arm64 限定 | `.github/workflows/release.yml` | red（1 件） | test_check_step_runs_only_on_macos_arm64 | ○ |
+| W2 | (8) PR の確認は取得してから | `.github/workflows/check-mac-ffmpeg.yml` | red（1 件） | test_check_step_downloads_and_comes_after_uv_sync | ○ |
+
 ## 訂正ログ
 
 | 日付 | 誤っていた主張 | 正しい事実 | 洗った伝播先 |
@@ -53,8 +130,11 @@
 
 ## 次にやること
 
-1. テスト先行と実装を `implementer` 2 本に委譲中（2026-12-16）。ブリーフは `.brief/430-arm64-ffmpeg-source.md`（A: refresh_pins・download_binaries・update-binaries）と `.brief/430-check-mac-ffmpeg.md`（B: check_mac_ffmpeg・release.yml・check-mac-ffmpeg.yml）。委譲時の HEAD は `2f261b4`。実物のフィクスチャ `tests/data/martin_riedl_arm64_9.1/`（.sha256 と 307 の Location）は主エージェントが取得済み
-2. 報告を受けたら、検証を自分で回し直す → 1 コミット目（コード・テスト。`bin/pins.json` は osxexperts のまま）→ 変異 → red の表
-3. ユーザーの了承を得てミラーを作り、ピンを差し替える（2 コミット目。実物のピンとフィクスチャの突き合わせのテストも足す）→ ドライラン（release・check-mac-ffmpeg・update-binaries）→ `codesign -dv` と `otool -l` の実物をフィクスチャに足す
+1. ユーザーの了承を得て、ミラーを作りピンを差し替える（2 コミット目）
+   - `bin/pins.json` の arm64 を martin-riedl の 9.1 `1795207104_9.1`（`verify: zip`・`team_id`）にする
+   - 手元で `--mirror-only` を実行する
+   - 実物のピンとフィクスチャ（`tests/data/martin_riedl_arm64_9.1/`）の突き合わせのテストを足す
+2. ドライラン（release・check-mac-ffmpeg・update-binaries）→ `codesign -dv` と `otool -l` の実物をフィクスチャに足す
+3. `/verify-gate` → PR（タスクメモの archive を同梱）
 
 訂正ログ: 0 件
