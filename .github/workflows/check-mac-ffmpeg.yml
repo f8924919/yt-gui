@@ -1,0 +1,27 @@
+# pins.json などを変える PR で、マージの前に macOS arm64 の ffmpeg / ffprobe（ミラーから
+# 取得）の配布元の署名・アーキテクチャ・最低の macOS・変換のスモークを確かめる（#430。
+# docs/build.md「macOS arm64 の自動追従と署名の確認」）。週次のピン更新の PR
+# （PIN_UPDATE_TOKEN で作る）でも走る。
+name: check-mac-ffmpeg
+on:
+  pull_request:
+    paths:
+      - bin/pins.json
+      - scripts/check_mac_ffmpeg.py
+      - scripts/download_binaries.py
+      - .github/workflows/check-mac-ffmpeg.yml
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true   # 依存キャッシュ（キーは OS・uv.lock から自動生成。#213）
+      - run: uv python install 3.14
+      - run: uv sync
+      - name: Download ffmpeg from the mirror and check signature and smoke
+        run: uv run python scripts/check_mac_ffmpeg.py --download

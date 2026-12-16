@@ -4,12 +4,15 @@
 """
 
 import hashlib
+import http.server
 import importlib.util
 import io
 import json
 import os
 import sys
+import threading
 import zipfile
+from typing import ClassVar
 
 import pytest
 
@@ -173,98 +176,47 @@ def test_build_summary_does_not_mention_removed_supplier():
     assert "johnvansickle" not in out
 
 
-# --- macOS arm64 のピンの古さの検査（#412） ---------------------------------
-# 仕様: docs/build.md「macOS arm64 のピンの古さの検知」。フィクスチャは実物の
-# osxexperts.net のページから切り出したもの（出所は各ファイルの先頭に記載）。
+# --- macOS arm64（ffmpeg.martin-riedl.de）のピンの共通部品（#430） ---------------
+# 仕様: docs/build.md「macOS arm64 の自動追従と署名の確認」。実物との突き合わせの
+# フィクスチャは `tests/data/martin_riedl_arm64_9.1/`（実物の応答を保存したもの）。
 
 _DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-_URL91_FFMPEG = "https://www.osxexperts.net/ffmpeg91arm.zip"
-_URL91_FFPROBE = "https://www.osxexperts.net/ffprobe91arm.zip"
-_SHA91_FFMPEG = "f3cc9de031a39020b7285a62667b951949a0377483b7cbf708c7126234fda34f"
-_SHA91_FFPROBE = "a663dbfafcd144f441834bc4af50077ccb969b635775612e5eddb6574f2caed0"
-_SHA90_FFMPEG = "591260c945d0eef150e3bf82b0ef988bd36a9cecc18ff05d6679617159f0a95e"
-_SHA90_FFPROBE = "e11c17e8200b3ee4c4c186d245e2b4053f01d56957336c1817fca0b997469106"
+_MR_DATA = os.path.join(_DATA, "martin_riedl_arm64_9.1")
+_ARM_ID = 1795207104
+_SHA_ARM_FFMPEG = "1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1"
+_SHA_ARM_FFPROBE = "6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd"
+_MR = "https://ffmpeg.martin-riedl.de"
+# 配布元の URL の形を持たない（任意の）配布元。verify: binary の経路の例に使う
+_ARM_SRC = "https://dist.example/"
 
 
-def _page(version: str) -> str:
-    with open(
-        os.path.join(_DATA, f"osxexperts_arm64_{version}.html"), encoding="utf-8"
-    ) as f:
-        return f.read()
+def _mr_url(id_: int, version: str, tool: str) -> str:
+    return f"{_MR}/download/macos/arm64/{id_}_{version}/{tool}.zip"
 
 
-def _arm_pin_91() -> dict:
-    return {
-        "version": "9.1",
-        "source": "osxexperts.net",
-        "verify": "binary",
-        "ffmpeg": {"url": _URL91_FFMPEG, "sha256": _SHA91_FFMPEG},
-        "ffprobe": {"url": _URL91_FFPROBE, "sha256": _SHA91_FFPROBE},
+def _http_error(url: str, code: int):
+    import urllib.error
+
+    return urllib.error.HTTPError(url, code, "x", {}, None)  # type: ignore[arg-type]
+
+
+def _arm_pin_91(id_: int = _ARM_ID, version: str = "9.1") -> dict:
+    """martin-riedl.de の最新のリリースビルドをミラーした状態の arm64 のピン。"""
+    tag = f"bin-ffmpeg-mac-arm64-{version}-0123abcd"
+    pin: dict = {
+        "version": version,
+        "source": "ffmpeg.martin-riedl.de",
+        "verify": "zip",
+        "team_id": "KU3N25YGLU",
+        "comment": "c",
     }
-
-
-def _no_sleep(seconds: float) -> None:
-    """ページ取得のリトライで実際には待たない。"""
-
-
-def _check(pin: dict, page: str, url_ok=lambda url: "ok") -> list[str]:
-    # refresh_pins は importlib で読むため型は Any になる。戻り値の型をここで固める。
-    alerts: list[str] = refresh_pins.check_ffmpeg_mac_arm64(
-        pin, fetch_text=lambda url: page, url_ok=url_ok
-    )
-    return alerts
-
-
-def _stale(alerts: list[str]) -> list[str]:
-    return [a for a in alerts if a.startswith(refresh_pins._ALERT_STALE)]
-
-
-def _unchecked(alerts: list[str]) -> list[str]:
-    return [a for a in alerts if a.startswith(refresh_pins._ALERT_UNCHECKED)]
-
-
-# C1 版の読み取り
-
-
-def test_parse_osxexperts_reads_apple_silicon_91():
-    """現行ページ（9.1）から Apple Silicon 版の版と URL を読む。
-
-    Intel 版と ffplay は拾わない。
-    """
-    got = refresh_pins._parse_osxexperts_arm64(_page("9.1"))
-    assert got == {
-        "ffmpeg": ("9.1", _URL91_FFMPEG),
-        "ffprobe": ("9.1", _URL91_FFPROBE),
-    }
-
-
-def test_parse_osxexperts_accepts_dropped_trailing_zero_in_link():
-    """9.0 はリンクが `ffmpeg9arm.zip`（末尾 .0 を省く）でも一致とみなす。"""
-    got = refresh_pins._parse_osxexperts_arm64(_page("9.0"))
-    assert got == {
-        "ffmpeg": ("9.0", "https://www.osxexperts.net/ffmpeg9arm.zip"),
-        "ffprobe": ("9.0", "https://www.osxexperts.net/ffprobe9arm.zip"),
-    }
-
-
-@pytest.mark.parametrize(
-    "mutate",
-    [
-        # リンクだけ（文言が無い）
-        lambda h: h.replace("Download ffmpeg 9.1 (Apple Silicon)", "Download"),
-        # 文言だけ（リンクが無い）
-        lambda h: h.replace("ffmpeg91arm.zip", "ffmpeg-latest.zip"),
-        # リンクと文言の版が食い違う
-        lambda h: h.replace("ffmpeg91arm.zip", "ffmpeg92arm.zip"),
-        # Apple Silicon 版のリンクが 2 本ある
-        lambda h: h.replace("ffmpeg80intel.zip", "ffmpeg91arm.zip"),
-    ],
-    ids=["link_only", "text_only", "link_text_mismatch", "duplicate_link"],
-)
-def test_parse_osxexperts_rejects_broken_structure(mutate):
-    """リンクと文言がそろわない・食い違う・重複するときは ArmPageError。"""
-    with pytest.raises(refresh_pins.ArmPageError):
-        refresh_pins._parse_osxexperts_arm64(mutate(_page("9.1")))
+    for tool, sha in (("ffmpeg", _SHA_ARM_FFMPEG), ("ffprobe", _SHA_ARM_FFPROBE)):
+        pin[tool] = {
+            "url": f"{_MIRROR_BASE}{tag}/{tool}.zip",
+            "sha256": sha,
+            "upstream_url": _mr_url(id_, version, tool),
+        }
+    return pin
 
 
 def test_same_version_ignores_trailing_zero():
@@ -275,236 +227,6 @@ def test_same_version_ignores_trailing_zero():
     assert not refresh_pins._same_version("10", "1.0")
 
 
-# C2 古さの判定 / C12 sha256 がページに載っているか
-
-
-def test_check_arm64_current_pin_has_no_alerts():
-    """#411 後のピン（9.1）と現行ページの組では警告しない。"""
-    assert _check(_arm_pin_91(), _page("9.1")) == []
-
-
-def test_check_arm64_pin_90_written_as_9_matches_90_page():
-    """ピンの版が "9"、ページが 9.0 でも同じ版とみなす。"""
-    pin = {
-        "version": "9",
-        "ffmpeg": {
-            "url": "https://www.osxexperts.net/ffmpeg9arm.zip",
-            "sha256": _SHA90_FFMPEG,
-        },
-        "ffprobe": {
-            "url": "https://www.osxexperts.net/ffprobe9arm.zip",
-            "sha256": _SHA90_FFPROBE,
-        },
-    }
-    assert _check(pin, _page("9.0")) == []
-
-
-def test_check_arm64_old_pin_is_stale():
-    """ピンが 9.0 のままでページが 9.1 なら「古い」。ページとピンの版を出す。"""
-    pin = {
-        "version": "9.0",
-        "ffmpeg": {
-            "url": "https://www.osxexperts.net/ffmpeg9arm.zip",
-            "sha256": _SHA90_FFMPEG,
-        },
-        "ffprobe": {
-            "url": "https://www.osxexperts.net/ffprobe9arm.zip",
-            "sha256": _SHA90_FFPROBE,
-        },
-    }
-    alerts = _check(pin, _page("9.1"))
-    stale = _stale(alerts)
-    assert stale, alerts
-    assert any("9.1" in a and "9.0" in a for a in stale)
-    assert not _unchecked(alerts)
-
-
-def test_check_arm64_url_differs_from_page_is_stale():
-    """版は同じでもピンの URL がページの URL と違えば「古い」。"""
-    pin = _arm_pin_91()
-    pin["ffprobe"]["url"] = "https://www.osxexperts.net/ffprobe91arm-old.zip"
-    stale = _stale(_check(pin, _page("9.1")))
-    assert any("ffprobe" in a for a in stale)
-    # C2: ページの版・ピンの版を含む（版が同じで URL だけ違うときも）
-    assert any("ページ 9.1" in a and "ピン 9.1" in a for a in stale), stale
-
-
-def test_check_arm64_sha_missing_from_page_is_stale():
-    """ピンの sha256 がページに載っていなければ「古い（差し替えの可能性）」。"""
-    pin = _arm_pin_91()
-    pin["ffmpeg"]["sha256"] = "0" * 64
-    stale = _stale(_check(pin, _page("9.1")))
-    assert any("ffmpeg" in a and "sha256" in a for a in stale)
-
-
-def test_check_arm64_sha_comparison_is_case_insensitive():
-    pin = _arm_pin_91()
-    pin["ffmpeg"]["sha256"] = _SHA91_FFMPEG.upper()
-    assert _check(pin, _page("9.1")) == []
-
-
-def test_check_arm64_ffmpeg_ffprobe_version_split_is_reported():
-    """ページ上で ffmpeg と ffprobe の版が違えば、その旨が分かる警告を出す。"""
-    page = (
-        _page("9.1")
-        .replace("ffprobe91arm.zip", "ffprobe92arm.zip")
-        .replace(
-            "Download ffprobe 9.1 (Apple Silicon)",
-            "Download ffprobe 9.2 (Apple Silicon)",
-        )
-    )
-    alerts = _check(_arm_pin_91(), page)
-    assert any("ffmpeg" in a and "ffprobe" in a and "9.2" in a for a in alerts)
-
-
-# C3 URL の生存
-
-
-class _Resp:
-    def __init__(self, url: str, status: int = 200, ctype: str = "application/zip"):
-        self._url = url
-        self.status = status
-        self.headers = {"Content-Type": ctype}
-
-    def geturl(self) -> str:
-        return self._url
-
-    def read(self, n: int = -1) -> bytes:
-        return b""
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
-def _http_error(url: str, code: int):
-    import urllib.error
-
-    return urllib.error.HTTPError(url, code, "x", {}, None)  # type: ignore[arg-type]
-
-
-def _opener(responses: dict):
-    """urlopen の代わり。method ごとに応答（_Resp か例外）を返し、method を記録する。"""
-    calls: list[str] = []
-
-    def fake(req, timeout=None):
-        method = req.get_method()
-        calls.append(method)
-        r = responses[method]
-        if isinstance(r, BaseException):
-            raise r
-        return r
-
-    return fake, calls
-
-
-def test_url_ok_head_200_zip():
-    fake, calls = _opener({"HEAD": _Resp(_URL91_FFMPEG)})
-    assert refresh_pins._url_ok(_URL91_FFMPEG, open_fn=fake) == "ok"
-    assert calls == ["HEAD"]
-
-
-@pytest.mark.parametrize("code", [404, 410])
-def test_url_ok_gone_on_404_410(code):
-    fake, _ = _opener({"HEAD": _http_error(_URL91_FFMPEG, code)})
-    assert refresh_pins._url_ok(_URL91_FFMPEG, open_fn=fake) == "gone"
-
-
-@pytest.mark.parametrize(
-    "exc",
-    [
-        _http_error(_URL91_FFMPEG, 500),
-        _http_error(_URL91_FFMPEG, 503),
-        TimeoutError("timed out"),
-        OSError("connection refused"),
-    ],
-    ids=["500", "503", "timeout", "oserror"],
-)
-def test_url_ok_error_on_server_or_network_failure(exc):
-    import urllib.error
-
-    excs = {"HEAD": exc, "GET": exc}
-    if isinstance(exc, OSError) and not isinstance(exc, urllib.error.HTTPError):
-        excs = {"HEAD": urllib.error.URLError(exc), "GET": urllib.error.URLError(exc)}
-    fake, _ = _opener(excs)
-    assert refresh_pins._url_ok(_URL91_FFMPEG, open_fn=fake) == "error"
-
-
-def test_url_ok_redirect_to_other_url_is_gone():
-    """取り下げた zip がトップページへリダイレクトされる形を「古い」とみなす。"""
-    fake, _ = _opener({"HEAD": _Resp("https://www.osxexperts.net/", ctype="text/html")})
-    assert refresh_pins._url_ok(_URL91_FFMPEG, open_fn=fake) == "gone"
-
-
-def test_url_ok_non_zip_response_is_gone():
-    fake, _ = _opener({"HEAD": _Resp(_URL91_FFMPEG, ctype="text/html; charset=utf-8")})
-    assert refresh_pins._url_ok(_URL91_FFMPEG, open_fn=fake) == "gone"
-
-
-def test_url_ok_falls_back_to_range_get_when_head_not_allowed():
-    fake, calls = _opener(
-        {"HEAD": _http_error(_URL91_FFMPEG, 405), "GET": _Resp(_URL91_FFMPEG, 206)}
-    )
-    assert refresh_pins._url_ok(_URL91_FFMPEG, open_fn=fake) == "ok"
-    assert calls == ["HEAD", "GET"]
-
-
-@pytest.mark.parametrize("tool", ["ffmpeg", "ffprobe"])
-def test_check_arm64_gone_url_is_stale_per_tool(tool):
-    """ffmpeg だけ・ffprobe だけの URL が消えたときも「古い」とし、ツール名を出す。"""
-    gone = _arm_pin_91()[tool]["url"]
-    alerts = _check(
-        _arm_pin_91(), _page("9.1"), url_ok=lambda u: "gone" if u == gone else "ok"
-    )
-    stale = _stale(alerts)
-    assert len(stale) == 1 and tool in stale[0], alerts
-    assert not _unchecked(alerts)
-
-
-def test_check_arm64_url_check_error_is_unchecked():
-    alerts = _check(_arm_pin_91(), _page("9.1"), url_ok=lambda u: "error")
-    assert _unchecked(alerts) and not _stale(alerts)
-
-
-# C4 検査不能の区別 / C13 警告文に入れるもの
-
-
-def test_check_arm64_fetch_failure_is_unchecked():
-    def boom(url):
-        raise OSError("<html>blocked</html>\n::error::injected %0A")
-
-    alerts = refresh_pins.check_ffmpeg_mac_arm64(
-        _arm_pin_91(), fetch_text=boom, url_ok=lambda u: "ok", sleep=_no_sleep
-    )
-    assert len(_unchecked(alerts)) == 1 and not _stale(alerts)
-    assert "OSError" in alerts[0]
-    # 例外メッセージの生の文字列（第三者の HTML）は流さない
-    assert "<html>" not in alerts[0] and "::error::" not in alerts[0]
-
-
-def test_check_arm64_structure_change_is_unchecked_and_does_not_leak_html():
-    page = "<html><script>alert(1)</script>no links here\n::error::x</html>"
-    alerts = _check(_arm_pin_91(), page)
-    assert len(_unchecked(alerts)) == 1 and not _stale(alerts)
-    assert "<script>" not in alerts[0] and "::error::" not in alerts[0]
-
-
-def test_check_arm64_unexpected_exception_becomes_unchecked():
-    """想定外の入力（ピンのキー欠落など）でも例外を外へ出さず「検査できなかった」にする。"""
-    alerts = _check({"version": "9.1"}, _page("9.1"))
-    assert len(_unchecked(alerts)) == 1
-    assert "KeyError" in alerts[0]
-
-
-def test_alerts_are_single_line():
-    alerts = _check({"version": "9.1"}, _page("9.1"))
-    alerts += _check(_arm_pin_91(), _page("9.1"), url_ok=lambda u: "gone")
-    assert alerts
-    assert all("\n" not in a and "\r" not in a for a in alerts)
-
-
 def test_write_alerts_uses_lf_and_creates_empty_file(tmp_path):
     path = tmp_path / "alerts.txt"
     refresh_pins._write_alerts(str(path), [])
@@ -513,11 +235,18 @@ def test_write_alerts_uses_lf_and_creates_empty_file(tmp_path):
     assert path.read_bytes() == b"a b\nc\n"
 
 
-# C6 警告の出力
+# 警告の出力（PR 本文のまとめ）
+
+_SUMMARY_FOOTER = (
+    "検証根拠は docs/research/binary-supply-chain.md §5 を参照。"
+    "evermeet（x86_64）は TOFU のため、別経路での再確認を推奨します。"
+    "martin-riedl.de（arm64）は配布元の .sha256 と照合し、"
+    "署名は PR の check-mac-ffmpeg で確かめます。"
+)
 
 
 def test_build_summary_puts_alerts_first():
-    alerts = [f"{refresh_pins._ALERT_STALE}: ffmpeg（ページ 9.2 / ピン 9.1）"]
+    alerts = [f"{refresh_pins._ALERT_ARM64}: HTTP 404"]
     out = refresh_pins._build_summary([], ["deno: v2.8.1（変更なし）"], alerts)
     assert "[!CAUTION]" in out
     assert out.index("[!CAUTION]") < out.index("更新はありません")
@@ -530,140 +259,33 @@ def test_build_summary_without_alerts_has_no_caution():
     assert "[!CAUTION]" not in out
 
 
-def test_real_pins_json_arm64_matches_fixture_page():
-    """実物の bin/pins.json の arm64 ピンが、実物から切り出した現行ページと一致する。
-
-    A3（実物との突き合わせ）。arm64 のピンを手で更新したら、フィクスチャ
-    `tests/data/osxexperts_arm64_<版>.html` も実物から取り直す（docs/build.md）。
-    """
-    import download_binaries as db
-
-    arm = db._load_pins()["ffmpeg-mac"]["arm64"]
-    # ピンの版のフィクスチャを読む（ピンを上げたのにフィクスチャが無ければここで落ちる）
-    assert _check(arm, _page(arm["version"])) == []
-
-
-def test_check_arm64_fetch_http_error_reports_status_code():
-    """ページ取得の HTTPError は状態コードを警告に入れる。
-
-    429 / 403 / 503 を切り分けるため。
-    """
-
-    def boom(url):
-        raise _http_error(url, 429)
-
-    alerts = refresh_pins.check_ffmpeg_mac_arm64(
-        _arm_pin_91(), fetch_text=boom, url_ok=lambda u: "ok", sleep=_no_sleep
+def test_build_summary_arm64_alert_guidance_points_to_martin_riedl():
+    """M2: 警告つきのまとめは、arm64 の追従とミラーの両方の案内を新しい文言で出す。"""
+    alerts = ["arm64 のピンを更新できなかった: x"]
+    out = refresh_pins._build_summary([], ["s"], alerts)
+    lines = out.splitlines()
+    i = lines.index("> [!CAUTION]")
+    assert lines[i + 1] == (
+        "> **同梱バイナリのピン（macOS arm64 の追従、またはミラーのアセット）に"
+        "問題があります**。このワークフローは失敗として終わります。"
     )
-    assert len(_unchecked(alerts)) == 1
-    assert "HTTP 429" in alerts[0]
+    assert "> - arm64 のピンを更新できなかった: x" in lines
+    assert (
+        "> - arm64: 配布元（https://ffmpeg.martin-riedl.de/）の状況を確かめ、"
+        "必要なら docs/build.md「同梱バイナリのミラー」の「人手の更新」で "
+        "`bin/pins.json` の `ffmpeg-mac.arm64` を更新すること"
+        "（docs/build.md「macOS arm64 の自動追従と署名の確認」）。"
+    ) in lines
+    assert "ffmpeg.martin-riedl.de" in out
+    assert "osxexperts" not in out
+    assert _SUMMARY_FOOTER in lines
 
 
-def test_url_ok_redirect_to_other_zip_is_gone():
-    """別の zip の URL へリダイレクトされた場合も「古い」。
-
-    Content-Type が zip でも、着いた URL が違えば古いとみなす。
-    """
-    fake, _ = _opener({"HEAD": _Resp("https://www.osxexperts.net/ffmpeg92arm.zip")})
-    assert refresh_pins._url_ok(_URL91_FFMPEG, open_fn=fake) == "gone"
-
-
-@pytest.mark.parametrize(
-    "exc", [TimeoutError("timed out"), ConnectionResetError("reset")], ids=str
-)
-def test_url_ok_error_on_raw_oserror(exc):
-    """URLError に包まれない生の OSError（読み取り中のタイムアウトなど）も "error"。"""
-    fake, _ = _opener({"HEAD": exc, "GET": exc})
-    assert refresh_pins._url_ok(_URL91_FFMPEG, open_fn=fake) == "error"
-
-
-def test_check_arm64_version_mismatch_alone_is_stale():
-    """URL・sha256 がページと同じでも、ピンの version が違えば「古い」。
-
-    版の比較を外すと、URL の比較では拾えない（URL は一致している）。
-    """
-    pin = _arm_pin_91()
-    pin["version"] = "9.0"
-    stale = _stale(_check(pin, _page("9.1")))
-    assert len(stale) == 2, stale  # ffmpeg・ffprobe
-    assert all("ページ 9.1" in a and "ピン 9.0" in a for a in stale)
-    assert not any("URL" in a for a in stale)
-
-
-# ページ取得のリトライ（5xx・429・接続失敗だけ。手元で 503 を観測。タスクメモ「C9」）
-
-
-def _flaky(failures: list[BaseException], page: str):
-    """先頭から順に例外を投げ、尽きたら page を返す取得関数。呼ばれた回数を数える。"""
-    calls = {"n": 0}
-
-    def fetch(url):
-        calls["n"] += 1
-        if failures:
-            raise failures.pop(0)
-        return page
-
-    return fetch, calls
-
-
-def test_check_arm64_retries_page_fetch_on_503_then_succeeds():
-    waits: list[float] = []
-    fetch, calls = _flaky(
-        [_http_error(refresh_pins._OSXEXPERTS_URL, 503)], _page("9.1")
-    )
-    alerts = refresh_pins.check_ffmpeg_mac_arm64(
-        _arm_pin_91(), fetch_text=fetch, url_ok=lambda u: "ok", sleep=waits.append
-    )
-    assert alerts == []
-    assert calls["n"] == 2
-    assert waits == [refresh_pins._PAGE_RETRY_WAITS[0]]
-
-
-@pytest.mark.parametrize(
-    "exc",
-    [_http_error("u", 503), _http_error("u", 429), TimeoutError("t")],
-    ids=["503", "429", "timeout"],
-)
-def test_check_arm64_gives_up_after_retries_and_reports(exc):
-    waits: list[float] = []
-    fetch, calls = _flaky([exc, exc, exc, exc], _page("9.1"))
-    alerts = refresh_pins.check_ffmpeg_mac_arm64(
-        _arm_pin_91(), fetch_text=fetch, url_ok=lambda u: "ok", sleep=waits.append
-    )
-    assert len(_unchecked(alerts)) == 1 and not _stale(alerts)
-    assert calls["n"] == len(refresh_pins._PAGE_RETRY_WAITS) + 1
-    assert waits == list(refresh_pins._PAGE_RETRY_WAITS)
-
-
-def test_check_arm64_does_not_retry_permanent_failure():
-    """404 などは待っても直らないので取得し直さない。"""
-    waits: list[float] = []
-    fetch, calls = _flaky([_http_error("u", 404)], _page("9.1"))
-    alerts = refresh_pins.check_ffmpeg_mac_arm64(
-        _arm_pin_91(), fetch_text=fetch, url_ok=lambda u: "ok", sleep=waits.append
-    )
-    assert len(_unchecked(alerts)) == 1 and "HTTP 404" in alerts[0]
-    assert calls["n"] == 1 and waits == []
-
-
-@pytest.mark.parametrize(
-    "bad", ["", "f3cc9de0", "z" * 64], ids=["empty", "truncated", "non_hex"]
-)
-def test_check_arm64_malformed_pin_sha_is_stale(bad):
-    """C12: ピンの sha256 が 64 桁の 16 進でなければ「ページに無い」と警告する。
-
-    部分一致（空文字や途中で切れた値はページのどこかに含まれる）で通さない。
-    """
-    pin = _arm_pin_91()
-    pin["ffmpeg"]["sha256"] = bad
-    stale = _stale(_check(pin, _page("9.1")))
-    assert any("ffmpeg" in a and "sha256" in a for a in stale), stale
-
-
-def test_check_arm64_page_sha_in_uppercase_still_matches():
-    """C12: ページ側の sha256 が大文字でも、小文字のピンと一致とみなす。"""
-    page = _page("9.1").replace(_SHA91_FFMPEG, _SHA91_FFMPEG.upper())
-    assert _check(_arm_pin_91(), page) == []
+def test_build_summary_footer_without_alerts():
+    """M3: 警告が無いときも末尾の行は新しい文言で、旧入手元の名前を含まない。"""
+    out = refresh_pins._build_summary([], ["s"])
+    assert _SUMMARY_FOOTER in out.splitlines()
+    assert "osxexperts" not in out
 
 
 # === 同梱バイナリのミラー（#419） ==========================================
@@ -891,7 +513,7 @@ def test_tag_of_url_and_is_mirror_url():
         "https://github.com/BtbN/FFmpeg-Builds/releases/download/"
         "autobuild-2026-11-30-12-45/f.zip",
         "https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip",
-        "https://www.osxexperts.net/ffmpeg91arm.zip",
+        "https://dist.example/ffmpeg91arm.zip",
         _MIRROR_BASE + "v0.8.2/yt-gui.zip",
         # 接頭辞は合うがタグの形が違う（将来のコンポーネント・桁数違い）
         _MIRROR_BASE + "bin-ffmpeg-win-arm64-n9.1-0123abcd/f.zip",
@@ -1019,7 +641,10 @@ def test_mirror_body_exact_btbn_tag_links_ffmpeg_tag():
     ("component", "upstream"),
     [
         ("mac-x86_64", "https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip"),
-        ("mac-arm64", "https://www.osxexperts.net/ffmpeg91arm.zip"),
+        (
+            "mac-arm64",
+            "https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip",
+        ),
     ],
 )
 def test_mirror_body_mac_links_ffmpeg_tag_and_distributor(component, upstream):
@@ -1631,6 +1256,8 @@ def test_evermeet_same_version_does_not_fetch_or_touch_pin(monkeypatch, tmp_path
     assert mirror.writes() == []
     assert new == before
     assert "変更なし" in summary
+    assert "arm64=9.1（martin-riedl.de）" in summary
+    assert "osxexperts" not in summary and "x86_64 と版が異なる" not in summary
 
 
 def test_evermeet_new_version_fetches_and_mirrors(monkeypatch, tmp_path):
@@ -1666,6 +1293,8 @@ def test_evermeet_new_version_fetches_and_mirrors(monkeypatch, tmp_path):
     assert new["arm64"] == _arm_pin_91()  # arm64 は書き換えない
     assert "9.0" in summary and "9.2" in summary
     assert "x86_64 と版が異なる" in summary  # arm64 は 9.1 のまま
+    assert "arm64=9.1（martin-riedl.de）（x86_64 と版が異なる）" in summary
+    assert "osxexperts" not in summary
 
 
 # --- ミラーされていない・壊れたピン（mirror_unmirrored） ----------------------
@@ -1679,18 +1308,27 @@ def _zip_with(tool: str, binary: bytes) -> bytes:
     return buf.getvalue()
 
 
-def _unmirrored_mac() -> tuple[dict, dict[str, bytes]]:
+def _unmirrored_mac(arm_verify: str = "binary") -> tuple[dict, dict[str, bytes]]:
+    """ミラーされていない mac のピン。
+
+    arm64 は `arm_verify` が `binary` なら台帳が展開後のバイナリの sha256、`zip` なら
+    zip（zip の形をしていない中身）の sha256。
+    """
     contents: dict[str, bytes] = {}
     x86: dict = {"version": "9.1", "source": "evermeet.cx", "verify": "zip"}
-    arm: dict = {"version": "9.1", "source": "osxexperts.net", "verify": "binary"}
+    arm: dict = {"version": "9.1", "source": "dist.example", "verify": arm_verify}
     for tool in ("ffmpeg", "ffprobe"):
         xurl = f"https://evermeet.cx/ffmpeg/{tool}-9.1.zip"
         contents[xurl] = f"x86-{tool}".encode()
         x86[tool] = {"url": xurl, "sha256": _sha(contents[xurl])}
-        aurl = f"https://www.osxexperts.net/{tool}91arm.zip"
-        binary = f"arm-binary-{tool}".encode()
-        contents[aurl] = _zip_with(tool, binary)
-        arm[tool] = {"url": aurl, "sha256": _sha(binary)}
+        aurl = f"{_ARM_SRC}{tool}91arm.zip"
+        if arm_verify == "binary":
+            binary = f"arm-binary-{tool}".encode()
+            contents[aurl] = _zip_with(tool, binary)
+            arm[tool] = {"url": aurl, "sha256": _sha(binary)}
+        else:
+            contents[aurl] = f"opaque-{tool}".encode()
+            arm[tool] = {"url": aurl, "sha256": _sha(contents[aurl])}
     return {"x86_64": x86, "arm64": arm}, contents
 
 
@@ -1713,7 +1351,7 @@ def test_mirror_unmirrored_mirrors_mac_after_ledger_check(monkeypatch, tmp_path)
     # arm64 のミラーは zip を置く（タグの内容 id は zip の sha256 から）
     arm_tag = refresh_pins._tag_of_url(new["ffmpeg-mac"]["arm64"]["ffmpeg"]["url"])
     zips = {
-        f"{t}91arm.zip": _sha(contents[f"https://www.osxexperts.net/{t}91arm.zip"])
+        f"{t}91arm.zip": _sha(contents[f"{_ARM_SRC}{t}91arm.zip"])
         for t in ("ffmpeg", "ffprobe")
     }
     assert arm_tag == refresh_pins._mirror_tag("mac-arm64", "9.1", zips)
@@ -1893,10 +1531,12 @@ def test_mirror_unmirrored_broken_asset_without_repair_fails(monkeypatch, tmp_pa
 # --- ミラーの点検（check_mirrors。C13） ----------------------------------------
 
 
-def _all_mirrored(monkeypatch, tmp_path) -> tuple[dict, FakeMirror]:
+def _all_mirrored(
+    monkeypatch, tmp_path, arm_verify: str = "binary"
+) -> tuple[dict, FakeMirror]:
     mirror = FakeMirror()
     win, linux = _mirrored_btbn_pins("n9.1-7-gb19b76de55", mirror)
-    mac, contents = _unmirrored_mac()
+    mac, contents = _unmirrored_mac(arm_verify)
     monkeypatch.setattr(refresh_pins, "_fetch", FakeFetch(contents))
     pins, _ = refresh_pins.mirror_unmirrored(
         {"ffmpeg-win": win, "ffmpeg-linux": linux, "ffmpeg-mac": mac},
@@ -1992,6 +1632,138 @@ def test_check_mirrors_turns_exception_into_alert(monkeypatch, tmp_path):
     alerts = refresh_pins.check_mirrors(pins, Broken())
     assert alerts and all(a.startswith(refresh_pins._ALERT_MIRROR) for a in alerts)
     assert "RuntimeError" in alerts[0] and "secret detail" not in alerts[0]
+
+
+# --- verify（zip / binary）でのミラーの点検・ミラーの分岐（#430。V1〜V7） ---------
+
+
+def _arm_zip_mirrored(monkeypatch, tmp_path) -> tuple[dict, FakeMirror]:
+    return _all_mirrored(monkeypatch, tmp_path, arm_verify="zip")
+
+
+def test_verify_of_defaults_to_zip_and_reads_the_pin():
+    pins = {
+        "ffmpeg-mac": {
+            "x86_64": {},
+            "arm64": {"verify": "binary"},
+        }
+    }
+    assert refresh_pins._verify_of(pins, "mac-arm64") == "binary"
+    assert refresh_pins._verify_of(pins, "mac-x86_64") == "zip"  # キーなしは zip
+    assert refresh_pins._verify_of({"ffmpeg-mac": {"arm64": {}}}, "mac-arm64") == "zip"
+    # win / linux は ffmpeg-mac を見ない（キーが無くても zip）
+    assert refresh_pins._verify_of({}, "win") == "zip"
+    assert refresh_pins._verify_of({}, "linux") == "zip"
+
+
+def test_verify_of_rejects_unknown_value():
+    """V5: zip / binary 以外は設定の誤りとして例外にする。"""
+    pins = {"ffmpeg-mac": {"arm64": {"verify": "gzip"}}}
+    with pytest.raises(ValueError, match="gzip"):
+        refresh_pins._verify_of(pins, "mac-arm64")
+
+
+def test_check_mirrors_arm64_zip_compares_digest(monkeypatch, tmp_path):
+    """V1: verify: zip の arm64 は、digest が台帳と違えば警告する。"""
+    pins, mirror = _arm_zip_mirrored(monkeypatch, tmp_path)
+    assert refresh_pins.check_mirrors(pins, mirror) == []  # 前提: 壊さなければ空
+    url = pins["ffmpeg-mac"]["arm64"]["ffmpeg"]["url"]
+    _break(mirror, url, "digest")
+    alerts = refresh_pins.check_mirrors(pins, mirror)
+    assert len(alerts) == 1 and "ffmpeg91arm.zip" in alerts[0]
+    assert "digest" in alerts[0]
+
+
+def test_check_mirrors_arm64_binary_does_not_compare_digest(monkeypatch, tmp_path):
+    """V2: verify: binary の arm64 は、digest が違っても存在と state だけ見る。"""
+    pins, mirror = _all_mirrored(monkeypatch, tmp_path)
+    assert pins["ffmpeg-mac"]["arm64"]["verify"] == "binary"
+    _break(mirror, pins["ffmpeg-mac"]["arm64"]["ffmpeg"]["url"], "digest")
+    assert refresh_pins.check_mirrors(pins, mirror) == []
+
+
+@pytest.mark.parametrize("keep_key", [True, False], ids=["verify_zip", "no_key"])
+def test_check_mirrors_x86_64_compares_digest_with_or_without_key(
+    monkeypatch, tmp_path, keep_key
+):
+    """V3: x86_64 は verify が zip でもキーなしでも digest を比べる。"""
+    pins, mirror = _all_mirrored(monkeypatch, tmp_path)
+    if not keep_key:
+        del pins["ffmpeg-mac"]["x86_64"]["verify"]
+    _break(mirror, pins["ffmpeg-mac"]["x86_64"]["ffmpeg"]["url"], "digest")
+    alerts = refresh_pins.check_mirrors(pins, mirror)
+    assert len(alerts) == 1 and "ffmpeg-9.1.zip" in alerts[0]
+
+
+def test_check_mirrors_unknown_verify_raises_instead_of_alerting(monkeypatch, tmp_path):
+    """V5: verify の値の誤りは警告に変えず、そのまま例外にする。"""
+    pins, mirror = _all_mirrored(monkeypatch, tmp_path)
+    pins["ffmpeg-mac"]["arm64"]["verify"] = "gzip"
+    with pytest.raises(ValueError, match="gzip"):
+        refresh_pins.check_mirrors(pins, mirror)
+
+
+def test_check_mirrors_unknown_verify_raises_even_if_unmirrored():
+    mac, _ = _unmirrored_mac()
+    mac["arm64"]["verify"] = "gzip"
+    with pytest.raises(ValueError, match="gzip"):
+        refresh_pins.check_mirrors({"ffmpeg-mac": mac}, FakeMirror())
+
+
+def test_mirror_unmirrored_unknown_verify_raises(monkeypatch, tmp_path):
+    """V5: ミラーする側も、verify の値の誤りは例外にして何も置かない。"""
+    mac, contents = _unmirrored_mac()
+    mac["arm64"]["verify"] = "gzip"
+    monkeypatch.setattr(refresh_pins, "_fetch", FakeFetch(contents))
+    mirror = FakeMirror()
+    with pytest.raises(ValueError, match="gzip"):
+        refresh_pins.mirror_unmirrored({"ffmpeg-mac": mac}, mirror, str(tmp_path))
+    assert mirror.writes() == []
+
+
+def test_mirror_unmirrored_arm64_zip_checks_zip_sha(monkeypatch, tmp_path):
+    """V6: verify: zip の arm64 は zip の sha256 で台帳と照合してミラーする。
+
+    zip の中身は読まない（zip の形をしていない中身でも通る）。
+    """
+    mac, contents = _unmirrored_mac(arm_verify="zip")
+    pins = {"ffmpeg-mac": {"arm64": mac["arm64"]}}
+    monkeypatch.setattr(refresh_pins, "_fetch", FakeFetch(contents))
+    mirror = FakeMirror()
+    new, changes = refresh_pins.mirror_unmirrored(pins, mirror, str(tmp_path))
+    arm = new["ffmpeg-mac"]["arm64"]
+    for tool in ("ffmpeg", "ffprobe"):
+        assert refresh_pins._is_mirror_url(arm[tool]["url"])
+        assert arm[tool]["sha256"] == mac["arm64"][tool]["sha256"]
+    assert len(changes) == 1
+    assert [c[0] for c in mirror.writes()] == ["create", "upload"]
+
+
+def test_mirror_unmirrored_arm64_zip_mismatch_fails(monkeypatch, tmp_path):
+    """V6: zip の sha256 が台帳と合わなければ、置かずに失敗する。"""
+    mac, contents = _unmirrored_mac(arm_verify="zip")
+    mac["arm64"]["ffprobe"]["sha256"] = "0" * 64
+    monkeypatch.setattr(refresh_pins, "_fetch", FakeFetch(contents))
+    mirror = FakeMirror()
+    with pytest.raises(RuntimeError, match="sha256"):
+        refresh_pins.mirror_unmirrored(
+            {"ffmpeg-mac": {"arm64": mac["arm64"]}}, mirror, str(tmp_path)
+        )
+    assert mirror.writes() == []
+
+
+def test_mirror_body_mac_arm64_points_to_martin_riedl():
+    """M1: arm64 のミラーの本文は配布元とビルドスクリプトを案内する。"""
+    body = refresh_pins._mirror_body(
+        "mac-arm64",
+        "9.1",
+        {"ffmpeg.zip": _mr_url(_ARM_ID, "9.1", "ffmpeg")},
+        {"ffmpeg.zip": "1" * 64},
+    )
+    assert "https://ffmpeg.martin-riedl.de/" in body
+    assert "https://git.martin-riedl.de/ffmpeg/build-script" in body
+    assert "https://github.com/FFmpeg/FFmpeg/tree/n9.1" in body
+    assert "osxexperts" not in body
 
 
 # --- 古いミラーの削除（C6） ----------------------------------------------------
@@ -2105,41 +1877,6 @@ def test_prune_old_mirrors_delete_failure_is_warning():
     assert ("delete", _win_tag(2)) in mirror.writes()
 
 
-# --- arm64 の古さの検査は upstream_url と比べる（C5） --------------------------
-
-
-def test_check_arm64_compares_upstream_url_after_mirroring():
-    pin = _arm_pin_91()
-    for tool in ("ffmpeg", "ffprobe"):
-        pin[tool]["upstream_url"] = pin[tool]["url"]
-        pin[tool]["url"] = (
-            _MIRROR_BASE + f"bin-ffmpeg-mac-arm64-9.1-0123abcd/{tool}91arm.zip"
-        )
-    checked: list[str] = []
-
-    def url_ok(url: str) -> str:
-        checked.append(url)
-        return "ok"
-
-    alerts = refresh_pins.check_ffmpeg_mac_arm64(
-        pin,
-        fetch_text=lambda url: _page("9.1"),
-        url_ok=url_ok,
-        sleep=_no_sleep,
-    )
-    assert alerts == []
-    assert checked == [_URL91_FFMPEG, _URL91_FFPROBE]
-
-
-def test_check_arm64_upstream_url_differing_from_page_is_stale():
-    pin = _arm_pin_91()
-    pin["ffmpeg"]["upstream_url"] = "https://www.osxexperts.net/ffmpeg90arm.zip"
-    alerts = refresh_pins.check_ffmpeg_mac_arm64(
-        pin, fetch_text=lambda url: _page("9.1"), url_ok=lambda u: "ok", sleep=_no_sleep
-    )
-    assert _stale(alerts)
-
-
 # --- 配布元からの取得（C9）と GitHub API のトークン（C10） ----------------------
 
 
@@ -2202,7 +1939,594 @@ def test_http_json_without_token_sends_no_auth(monkeypatch):
     assert seen[0].get_header("Authorization") is None
 
 
-# --- run / main --------------------------------------------------------------
+# --- arm64 の自動追従（refresh_ffmpeg_mac_arm64。#430） ------------------------
+# 仕様: docs/build.md「macOS arm64 の自動追従と署名の確認」。配布元との通信
+# （`_http_location`・`_http_text`・`_fetch_verified`）と gh（Mirror）は偽物にする。
+
+_TOOLS = ("ffmpeg", "ffprobe")
+
+
+def _latest_url(tool: str) -> str:
+    return str(refresh_pins._MR_LATEST.format(tool=tool))
+
+
+def _rel_location(id_: int, version: str, tool: str) -> str:
+    return f"/download/macos/arm64/{id_}_{version}/{tool}.zip"
+
+
+class _MrWorld:
+    """martin-riedl.de と gh の偽物をまとめて差し込む。
+
+    `answers`・`texts` は URL → 応答の列。取り出すたびに先頭を消し、最後の 1 つは
+    繰り返す（応答は `(状態, Location)` か `str` か、送出する例外）。
+    """
+
+    def __init__(self, monkeypatch, *, latest=(1799999999, "9.1"), mirror=None):
+        self.sleeps: list[float] = []
+        self.mirror = mirror if mirror is not None else FakeMirror()
+        self.contents: dict[str, bytes] = {}
+        self.answers: dict[str, list] = {}
+        self.texts: dict[str, list] = {}
+        self.loc_calls: list[str] = []
+        self.text_calls: list[str] = []
+        self.fetch_calls: list[tuple[str, str]] = []
+        self.check_fetch = True
+        if latest is not None:
+            for tool in _TOOLS:
+                self.set_tool(tool, *latest)
+        monkeypatch.setattr(refresh_pins, "_http_location", self._location)
+        monkeypatch.setattr(refresh_pins, "_http_text", self._text)
+        monkeypatch.setattr(refresh_pins, "_fetch_verified", self._fetch)
+
+    def set_tool(self, tool: str, id_: int, version: str) -> None:
+        base = _mr_url(id_, version, tool)
+        content = f"{tool}-{id_}_{version}".encode()
+        self.contents[base] = content
+        self.answers[_latest_url(tool)] = [(307, _rel_location(id_, version, tool))]
+        self.texts[base + ".sha256"] = [f"{_sha(content)}  {tool}.zip\n"]
+
+    def sha_of(self, tool: str, id_: int, version: str) -> str:
+        return _sha(self.contents[_mr_url(id_, version, tool)])
+
+    @staticmethod
+    def _next(table: dict[str, list], url: str):
+        if url not in table:
+            raise AssertionError(f"想定外の通信: {url}")
+        seq = table[url]
+        value = seq.pop(0) if len(seq) > 1 else seq[0]
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
+    def _location(self, url):
+        self.loc_calls.append(url)
+        return self._next(self.answers, url)
+
+    def _text(self, url, headers=None):
+        self.text_calls.append(url)
+        return self._next(self.texts, url)
+
+    def _fetch(self, url, dest, expected, label):
+        self.fetch_calls.append((url, expected))
+        content = self.contents.get(url, b"opaque")
+        if self.check_fetch and url not in self.contents:
+            raise AssertionError(f"想定外の取得: {url}")
+        with open(dest, "wb") as f:
+            f.write(content)
+        if self.check_fetch and _sha(content) != expected:
+            raise RuntimeError("sha256 が合わない")
+
+    def urls(self) -> list[str]:
+        return self.loc_calls + self.text_calls + [u for u, _e in self.fetch_calls]
+
+    def run(self, pin: dict, tmp_path):
+        return refresh_pins.refresh_ffmpeg_mac_arm64(
+            pin, self.mirror, str(tmp_path), sleep=self.sleeps.append
+        )
+
+
+def test_arm64_same_build_fetches_nothing(monkeypatch, tmp_path):
+    """A1: 最新がピンと同じなら、何も取得せず、ピンもそのまま。"""
+    w = _MrWorld(monkeypatch, latest=(_ARM_ID, "9.1"))
+    pin = _arm_pin_91()
+    before = json.loads(json.dumps(pin))
+    new, status, alerts = w.run(pin, tmp_path)
+    assert w.fetch_calls == [] and w.text_calls == []
+    assert w.mirror.writes() == []
+    assert new == before and alerts == []
+    assert (
+        status == f"ffmpeg-mac arm64: 9.1（{_ARM_ID}_9.1。変更なし・martin-riedl.de）"
+    )
+    assert w.loc_calls == [_latest_url("ffmpeg"), _latest_url("ffprobe")]
+
+
+def test_arm64_new_build_same_version_is_taken(monkeypatch, tmp_path, capsys):
+    """A2: 版が同じで ID だけ新しい作り直しも、ビルド単位で取り込む。"""
+    w = _MrWorld(monkeypatch, latest=(1799999999, "9.1"))
+    # .sha256 は大文字・改行つきで返ってくる（小文字にして台帳へ書く）
+    for tool in _TOOLS:
+        base = _mr_url(1799999999, "9.1", tool)
+        sha = w.sha_of(tool, 1799999999, "9.1")
+        w.texts[base + ".sha256"] = [f"{sha.upper()}  {tool}.zip\n\n"]
+    pin = _arm_pin_91()
+    before = json.loads(json.dumps(pin))
+    new, status, alerts = w.run(pin, tmp_path)
+    assert alerts == []
+    assert pin == before  # 入力は書き換えない
+    assert new is not pin
+    tags = set()
+    for tool in _TOOLS:
+        base = _mr_url(1799999999, "9.1", tool)
+        assert new[tool]["upstream_url"] == base
+        sha = w.sha_of(tool, 1799999999, "9.1")
+        assert new[tool]["sha256"] == sha
+        assert (base, sha) in w.fetch_calls  # 取得は小文字の期待値で照合する
+        assert refresh_pins._is_mirror_url(new[tool]["url"])
+        assert new[tool]["url"].endswith(f"/{tool}.zip")
+        tags.add(refresh_pins._tag_of_url(new[tool]["url"]))
+    assert len(tags) == 1
+    tag = tags.pop()
+    assert refresh_pins._parse_mirror_tag(tag)[:2] == ("mac-arm64", "9.1")
+    assert new["version"] == "9.1"
+    for key in ("verify", "team_id", "source", "comment"):
+        assert new[key] == pin[key]
+    assert f"{_ARM_ID}_9.1" in status and "1799999999_9.1" in status
+    assert status.startswith(
+        f"ffmpeg-mac arm64: 9.1（{_ARM_ID}_9.1）→ 9.1（1799999999_9.1）"
+        "（martin-riedl.de の .sha256 と照合・"
+    )
+    assert tag in status
+    assert [c[0] for c in w.mirror.writes()] == ["create", "upload"]
+    assert capsys.readouterr().out.count("[arm64] ") == 1
+
+
+def test_arm64_new_version_is_taken(monkeypatch, tmp_path):
+    """A3: 版が上がれば取り込み、version も上がる。"""
+    w = _MrWorld(monkeypatch, latest=(1800000000, "9.2"))
+    new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert alerts == [] and new["version"] == "9.2"
+    tag = refresh_pins._tag_of_url(new["ffmpeg"]["url"])
+    assert refresh_pins._parse_mirror_tag(tag)[:2] == ("mac-arm64", "9.2")
+    assert new["ffprobe"]["upstream_url"] == _mr_url(1800000000, "9.2", "ffprobe")
+
+
+def test_arm64_versions_are_compared_numerically(monkeypatch, tmp_path):
+    """版は `.` で分けた整数で比べる（9.10 は 9.9 より新しい）。"""
+    w = _MrWorld(monkeypatch, latest=(1800000000, "9.10"))
+    new, _status, alerts = w.run(_arm_pin_91(1700000000, "9.9"), tmp_path)
+    assert alerts == [] and new["version"] == "9.10"
+
+
+def test_arm64_mismatch_unresolved_is_skipped(monkeypatch, tmp_path):
+    """A4: ffmpeg と ffprobe の行き先が、読み直してもそろわなければ取り込まない。"""
+    w = _MrWorld(monkeypatch)
+    w.set_tool("ffprobe", 1799999998, "9.1")
+    new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert new == _arm_pin_91()
+    assert len(alerts) == 1
+    assert alerts[0].startswith("arm64 のピンを更新できなかった")
+    assert w.fetch_calls == [] and w.text_calls == [] and w.mirror.writes() == []
+    for tool in _TOOLS:
+        assert w.loc_calls.count(_latest_url(tool)) == 2
+
+
+def test_arm64_mismatch_resolved_by_one_reread(monkeypatch, tmp_path):
+    """A5: 公開と重なって 1 回目だけ食い違ったら、読み直してそろえば取り込む。"""
+    w = _MrWorld(monkeypatch)
+    w.answers[_latest_url("ffmpeg")] = [
+        (307, _rel_location(1799999998, "9.1", "ffmpeg")),
+        (307, _rel_location(1799999999, "9.1", "ffmpeg")),
+    ]
+    new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert alerts == []
+    assert new["ffmpeg"]["upstream_url"] == _mr_url(1799999999, "9.1", "ffmpeg")
+    for tool in _TOOLS:
+        assert w.loc_calls.count(_latest_url(tool)) == 2
+
+
+def test_arm64_accepts_absolute_location(monkeypatch, tmp_path):
+    """Location が配布元の絶対 URL でも、同じ形なら受け入れる。"""
+    w = _MrWorld(monkeypatch)
+    for tool in _TOOLS:
+        w.answers[_latest_url(tool)] = [(307, _mr_url(1799999999, "9.1", tool))]
+    _new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert alerts == []
+
+
+def _bad_location(status, location):
+    def mutate(w, pin):
+        w.answers[_latest_url("ffmpeg")] = [(status, location)]
+
+    return mutate
+
+
+def _case_sha_mismatch(w, pin):
+    # .sha256 の値と、取得した zip の sha が合わない
+    base = _mr_url(1799999999, "9.1", "ffmpeg")
+    w.texts[base + ".sha256"] = [f"{'0' * 64}  ffmpeg.zip\n"]
+
+
+def _case_unresolved(w, pin):
+    w.set_tool("ffprobe", 1799999998, "9.1")
+
+
+def _case_rollback(w, pin):
+    for tool in _TOOLS:
+        w.set_tool(tool, 1700000000, "9.1")
+
+
+def _case_version_down(w, pin):
+    for tool in _TOOLS:
+        w.set_tool(tool, 1799999999, "9.0")
+
+
+def _case_same_id_other_version(w, pin):
+    for tool in _TOOLS:
+        w.set_tool(tool, _ARM_ID, "9.2")
+
+
+def _case_pin_other_supplier(w, pin):
+    pin["ffmpeg"]["upstream_url"] = "https://dist.example/ffmpeg91arm.zip"
+
+
+def _case_pin_ids_differ(w, pin):
+    pin["ffprobe"]["upstream_url"] = _mr_url(_ARM_ID - 1, "9.1", "ffprobe")
+
+
+def _case_pin_other_host(w, pin):
+    pin["ffmpeg"]["upstream_url"] = pin["ffmpeg"]["upstream_url"].replace(
+        "https://ffmpeg.martin-riedl.de", "https://evil.example"
+    )
+
+
+def _case_pin_tool_swapped(w, pin):
+    pin["ffmpeg"]["upstream_url"] = _mr_url(_ARM_ID, "9.1", "ffprobe")
+
+
+def _case_sha_file_404(w, pin):
+    base = _mr_url(1799999999, "9.1", "ffprobe")
+    w.texts[base + ".sha256"] = [_http_error(base + ".sha256", 404)]
+
+
+def _case_sha_file_short(w, pin):
+    base = _mr_url(1799999999, "9.1", "ffmpeg")
+    w.texts[base + ".sha256"] = [f"{'a' * 63}  ffmpeg.zip\n"]
+
+
+def _case_sha_file_wrong_name(w, pin):
+    base = _mr_url(1799999999, "9.1", "ffmpeg")
+    sha = w.sha_of("ffmpeg", 1799999999, "9.1")
+    w.texts[base + ".sha256"] = [f"{sha}  ffprobe.zip\n"]
+
+
+def _case_sha_file_two_lines(w, pin):
+    base = _mr_url(1799999999, "9.1", "ffmpeg")
+    sha = w.sha_of("ffmpeg", 1799999999, "9.1")
+    w.texts[base + ".sha256"] = [f"{sha}  ffmpeg.zip\n{sha}  ffmpeg.zip\n"]
+
+
+def _case_503_exhausted(w, pin):
+    w.answers[_latest_url("ffmpeg")] = [_http_error("u", 503)]
+
+
+def _case_unexpected(w, pin):
+    w.answers[_latest_url("ffmpeg")] = [ValueError("secret detail")]
+
+
+def _case_draft_mirror(w, pin):
+    shas = {f"{tool}.zip": w.sha_of(tool, 1799999999, "9.1") for tool in _TOOLS}
+    tag = refresh_pins._mirror_tag("mac-arm64", "9.1", shas)
+    w.mirror.releases[tag] = {
+        "tag_name": tag,
+        "prerelease": True,
+        "draft": True,
+        "published_at": "2026-01-01T00:00:00Z",
+        "assets": [],
+    }
+
+
+_OK_LOC = _rel_location(1799999999, "9.1", "ffmpeg")
+_FAIL_CASES = {
+    "unresolved": _case_unresolved,
+    "sha_mismatch": _case_sha_mismatch,
+    "status_302": _bad_location(302, _OK_LOC),
+    "no_location": _bad_location(307, None),
+    "other_arch": _bad_location(
+        307, "/download/macos/x86_64/1799999999_9.1/ffmpeg.zip"
+    ),
+    "other_host": _bad_location(
+        307, "https://evil.example/download/macos/arm64/1799999999_9.1/ffmpeg.zip"
+    ),
+    "other_tool": _bad_location(307, _rel_location(1799999999, "9.1", "ffprobe")),
+    "protocol_relative": _bad_location(
+        307, "//ffmpeg.martin-riedl.de/download/macos/arm64/1799999999_9.1/ffmpeg.zip"
+    ),
+    "status_200": _bad_location(200, None),
+    "rollback": _case_rollback,
+    "version_down": _case_version_down,
+    "same_id_other_version": _case_same_id_other_version,
+    "pin_other_supplier": _case_pin_other_supplier,
+    "pin_ids_differ": _case_pin_ids_differ,
+    "pin_other_host": _case_pin_other_host,
+    "pin_tool_swapped": _case_pin_tool_swapped,
+    "sha_file_404": _case_sha_file_404,
+    "sha_file_short": _case_sha_file_short,
+    "sha_file_wrong_name": _case_sha_file_wrong_name,
+    "sha_file_two_lines": _case_sha_file_two_lines,
+    "http_503_exhausted": _case_503_exhausted,
+    "unexpected_exception": _case_unexpected,
+    "draft_mirror": _case_draft_mirror,
+}
+
+
+@pytest.mark.parametrize("case", sorted(_FAIL_CASES))
+def test_arm64_failure_skips_arm64_with_one_single_line_alert(
+    monkeypatch, tmp_path, case
+):
+    """A4・A6〜A11・A13〜A16: 失敗は arm64 だけ見送り、1 行の警告 1 件にする。
+
+    ミラーには何も書かない。警告に Location の生の文字列や例外の文言を入れない。
+    """
+    w = _MrWorld(monkeypatch)
+    pin = _arm_pin_91()
+    replaced = _FAIL_CASES[case](w, pin)
+    pin = replaced if replaced is not None else pin
+    before = json.loads(json.dumps(pin))
+    new, status, alerts = w.run(pin, tmp_path)
+    assert new == before
+    assert status == "ffmpeg-mac arm64: 見送り（警告を参照）"
+    assert len(alerts) == 1, alerts
+    alert = alerts[0]
+    assert alert.startswith(f"{refresh_pins._ALERT_ARM64}: ")
+    assert "\n" not in alert and "\r" not in alert
+    assert "evil.example" not in alert and "secret detail" not in alert
+    assert w.mirror.writes() == []
+
+
+def test_arm64_alert_constant():
+    assert refresh_pins._ALERT_ARM64 == "arm64 のピンを更新できなかった"
+
+
+def test_arm64_rollback_alert_says_so(monkeypatch, tmp_path):
+    """A8: 最新の ID がピンより小さいときは、巻き戻しと分かる警告にする。"""
+    w = _MrWorld(monkeypatch)
+    _case_rollback(w, None)
+    _new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert "巻き戻し" in alerts[0]
+    assert w.fetch_calls == []
+
+
+def test_arm64_version_down_fetches_nothing(monkeypatch, tmp_path):
+    """A9: ID が大きくても版が下がるなら、何も取得しない。"""
+    w = _MrWorld(monkeypatch)
+    _case_version_down(w, None)
+    _new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert alerts and w.fetch_calls == [] and w.text_calls == []
+
+
+def test_arm64_alert_hides_location_but_keeps_state(monkeypatch, tmp_path):
+    """A7: 警告には状態と、形に合ったかどうかだけを入れる。"""
+    w = _MrWorld(monkeypatch)
+    _bad_location(307, "https://evil.example/download/macos/arm64/1_9.1/ffmpeg.zip")(
+        w, None
+    )
+    _new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert "307" in alerts[0]
+    assert "evil" not in alerts[0] and "download/macos" not in alerts[0]
+
+
+def test_arm64_retries_transient_latest_then_succeeds(monkeypatch, tmp_path):
+    """A12: 一時的な失敗は _PAGE_RETRY_WAITS の順で待って取り直す。"""
+    w = _MrWorld(monkeypatch, latest=(_ARM_ID, "9.1"))
+    url = _latest_url("ffmpeg")
+    w.answers[url] = [
+        _http_error(url, 503),
+        _http_error(url, 503),
+        (307, _rel_location(_ARM_ID, "9.1", "ffmpeg")),
+    ]
+    _new, status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert alerts == [] and "変更なし" in status
+    assert w.sleeps == list(refresh_pins._PAGE_RETRY_WAITS)
+    assert w.loc_calls.count(url) == 3
+
+
+def test_arm64_retries_transient_sha_file_then_takes(monkeypatch, tmp_path):
+    """.sha256 の取得も、一時的な失敗なら待って取り直す。"""
+    w = _MrWorld(monkeypatch)
+    base = _mr_url(1799999999, "9.1", "ffmpeg")
+    good = w.texts[base + ".sha256"][0]
+    w.texts[base + ".sha256"] = [_http_error(base, 503), good]
+    new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert alerts == [] and new["ffmpeg"]["upstream_url"] == base
+    assert w.sleeps == [refresh_pins._PAGE_RETRY_WAITS[0]]
+
+
+def test_arm64_gives_up_after_transient_failures(monkeypatch, tmp_path):
+    """A13: 待ち尽くしたら HTTP の状態を警告に入れる。"""
+    w = _MrWorld(monkeypatch)
+    _case_503_exhausted(w, None)
+    _new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert "HTTP 503" in alerts[0]
+    assert w.sleeps == list(refresh_pins._PAGE_RETRY_WAITS)
+    assert w.loc_calls.count(_latest_url("ffmpeg")) == len(w.sleeps) + 1
+
+
+def test_arm64_permanent_failure_is_not_retried(monkeypatch, tmp_path):
+    """A13: 404 などは待っても直らないので取り直さない。"""
+    w = _MrWorld(monkeypatch)
+    url = _latest_url("ffmpeg")
+    w.answers[url] = [_http_error(url, 404)]
+    _new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert alerts == [
+        f"{refresh_pins._ALERT_ARM64}: HTTP 404。{refresh_pins._RERUN_HINT}"
+    ]
+    assert w.sleeps == []
+
+
+def test_arm64_mirror_failure_adds_mirror_hint(monkeypatch, tmp_path):
+    """A14: ミラーの失敗は、手元で置き直す案内（_MIRROR_HINT）を付ける。"""
+    w = _MrWorld(monkeypatch)
+    _case_draft_mirror(w, None)
+    _new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert alerts[0].endswith(refresh_pins._MIRROR_HINT)
+    assert alerts[0].count(refresh_pins._MIRROR_HINT) == 1
+
+
+def test_arm64_non_mirror_failure_has_no_mirror_hint(monkeypatch, tmp_path):
+    w = _MrWorld(monkeypatch)
+    _case_sha_mismatch(w, None)
+    _new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert refresh_pins._MIRROR_HINT not in alerts[0]
+    assert alerts[0].endswith(refresh_pins._RERUN_HINT)
+
+
+def test_arm64_unexpected_exception_is_alert_with_type_name(monkeypatch, tmp_path):
+    """A15: 想定外の例外も外へ出さず、型名だけの警告にする。"""
+    w = _MrWorld(monkeypatch)
+    _case_unexpected(w, None)
+    _new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert "想定外の例外（ValueError）" in alerts[0]
+
+
+# 実物の応答（tests/data/martin_riedl_arm64_9.1/）との突き合わせ（A17）
+
+
+class _ClaimedShaMirror(FakeMirror):
+    """upload が実際の中身ではなく、申告された sha256 を digest にする偽物。
+
+    実物の zip の sha256 になる中身は作れないので、digest だけ申告させる。
+    """
+
+    def __init__(self, claimed: dict[str, str]):
+        super().__init__()
+        self.claimed = claimed
+
+    def upload(self, tag, files):
+        self.calls.append(("upload", tag, [os.path.basename(f) for f in files]))
+        for path in files:
+            name = os.path.basename(path)
+            self.releases[tag]["assets"].append(
+                {
+                    "name": name,
+                    "state": "uploaded",
+                    "digest": f"sha256:{self.claimed[name]}",
+                }
+            )
+
+
+def _read_redirect_fixture(tool: str) -> tuple[int, str]:
+    with open(os.path.join(_MR_DATA, f"redirect_{tool}.txt"), encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    status = int(lines[0].split()[1])  # `HTTP/1.1 307 Temporary Redirect`
+    location = next(
+        ln.split(":", 1)[1].strip()
+        for ln in lines
+        if ln.lower().startswith("location:")
+    )
+    return status, location
+
+
+def _read_sha_fixture(tool: str) -> str:
+    with open(os.path.join(_MR_DATA, f"{tool}.zip.sha256"), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_arm64_takes_real_martin_riedl_responses(monkeypatch, tmp_path):
+    """A17: 実物のリダイレクトと .sha256 の保存物で、古いピンから 9.1 を取り込む。"""
+    claimed = {f"{tool}.zip": _read_sha_fixture(tool).split()[0] for tool in _TOOLS}
+    w = _MrWorld(monkeypatch, latest=None, mirror=_ClaimedShaMirror(claimed))
+    w.check_fetch = False  # 実物の zip は無い。照合に渡った期待値だけを見る
+    for tool in _TOOLS:
+        w.answers[_latest_url(tool)] = [_read_redirect_fixture(tool)]
+        w.texts[_mr_url(_ARM_ID, "9.1", tool) + ".sha256"] = [_read_sha_fixture(tool)]
+    pin = _arm_pin_91(1700000000, "9.1")
+    for tool in _TOOLS:
+        pin[tool]["sha256"] = "a" * 64
+    new, _status, alerts = w.run(pin, tmp_path)
+    assert alerts == []
+    for tool, prefix in (("ffmpeg", "1f66e9a6"), ("ffprobe", "6ef2df5f")):
+        assert new[tool]["upstream_url"] == _mr_url(_ARM_ID, "9.1", tool)
+        assert new[tool]["sha256"] == claimed[f"{tool}.zip"]
+        assert new[tool]["sha256"].startswith(prefix)
+        assert (_mr_url(_ARM_ID, "9.1", tool), new[tool]["sha256"]) in w.fetch_calls
+        assert refresh_pins._is_mirror_url(new[tool]["url"])
+
+
+# `_http_location` 自体（ローカルの http.server で urllib の経路ごと通す。A18）
+
+
+class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+    hits: ClassVar[list[str]] = []
+    agents: ClassVar[list[str]] = []
+
+    def do_GET(self):
+        cls = type(self)
+        cls.hits.append(self.path)
+        cls.agents.append(self.headers.get("User-Agent", ""))
+        if self.path == "/redirect/x":
+            self.send_response(307)
+            self.send_header("Location", "/download/final")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/missing":
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = b"final body"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def _redirect_server(monkeypatch):
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    _RedirectHandler.hits = []
+    _RedirectHandler.agents = []
+    server = http.server.HTTPServer(("127.0.0.1", 0), _RedirectHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+def test_http_location_returns_307_without_following(_redirect_server):
+    """A18: 307 を追わずに状態と Location を返す。"""
+    got = refresh_pins._http_location(_redirect_server + "/redirect/x")
+    assert got == (307, "/download/final")
+    assert _RedirectHandler.hits == ["/redirect/x"]  # 行き先は取りに行かない
+    assert _RedirectHandler.agents == [refresh_pins._UA["User-Agent"]]
+
+
+def test_http_location_does_not_change_global_opener(_redirect_server):
+    """A18: install_opener を使わない（ほかの取得はリダイレクトを追い続ける）。"""
+    import urllib.request
+
+    before = getattr(urllib.request, "_opener", None)
+    refresh_pins._http_location(_redirect_server + "/redirect/x")
+    assert getattr(urllib.request, "_opener", None) is before
+    with urllib.request.urlopen(_redirect_server + "/redirect/x", timeout=10) as resp:
+        assert resp.read() == b"final body"  # 既定の opener は追う
+
+
+def test_http_location_returns_2xx_and_raises_others(_redirect_server):
+    import urllib.error
+
+    assert refresh_pins._http_location(_redirect_server + "/ok") == (200, None)
+    with pytest.raises(urllib.error.HTTPError) as info:
+        refresh_pins._http_location(_redirect_server + "/missing")
+    assert info.value.code == 404
+
+
+# --- run() の統合（R1〜R7） ----------------------------------------------------
 
 
 def _pins_for_run() -> dict:
@@ -2214,8 +2538,14 @@ def _pins_for_run() -> dict:
     }
 
 
-def _stub_run(monkeypatch, order=None, *, refresh=None, mirror_alerts=None):
+def _stub_run(
+    monkeypatch, order=None, *, refresh=None, mirror_alerts=None, stub_arm=True
+):
     order = order if order is not None else []
+
+    def fake_arm(arm_pin, mirror, workdir, **kw):
+        order.append(("arm64", {}))
+        return arm_pin, "arm64 の状況", []
 
     def fake_refresh(p, mirror, workdir, **kw):
         order.append(("refresh", kw))
@@ -2231,49 +2561,61 @@ def _stub_run(monkeypatch, order=None, *, refresh=None, mirror_alerts=None):
         order.append(("check_mirrors", {}))
         return list(mirror_alerts or [])
 
+    if stub_arm:
+        monkeypatch.setattr(refresh_pins, "refresh_ffmpeg_mac_arm64", fake_arm)
     monkeypatch.setattr(refresh_pins, "refresh_pins", fake_refresh)
     monkeypatch.setattr(refresh_pins, "mirror_unmirrored", fake_unmirrored)
     monkeypatch.setattr(refresh_pins, "check_mirrors", fake_check_mirrors)
     return order
 
 
-def test_run_checks_and_writes_alerts_before_refresh(monkeypatch, tmp_path):
-    """再ピンが例外になっても、arm64 とミラーの警告は先に書き出されている。"""
-    order: list = []
-    alert = f"{refresh_pins._ALERT_STALE}: ffmpeg"
-    mirror_alert = f"{refresh_pins._ALERT_MIRROR}: x"
+def test_run_follows_arm64_then_checks_mirrors_then_writes_alerts_then_refreshes(
+    monkeypatch, tmp_path
+):
+    """R2: arm64 の追従 → check_mirrors → 警告の書き出し → refresh_pins() の順。
 
-    def fake_check(pin, **kw):
-        order.append(("check", {}))
-        return [alert]
+    再ピンが例外になっても、arm64 とミラーの警告は先に書き出されている。
+    """
+    order: list = []
+    arm_alert = f"{refresh_pins._ALERT_ARM64}: HTTP 404"
+    mirror_alert = f"{refresh_pins._ALERT_MIRROR}: x"
+    path = tmp_path / "alerts.txt"
+    seen: dict = {}
+
+    def fake_arm(arm_pin, mirror, workdir, **kw):
+        order.append(("arm64", {}))
+        return arm_pin, "見送り", [arm_alert]
 
     def boom(p):
+        seen["file_at_refresh"] = path.read_text(encoding="utf-8")
         raise RuntimeError("BtbN down")
 
     _stub_run(monkeypatch, order, refresh=boom, mirror_alerts=[mirror_alert])
-    monkeypatch.setattr(refresh_pins, "check_ffmpeg_mac_arm64", fake_check)
-    path = tmp_path / "alerts.txt"
+    monkeypatch.setattr(refresh_pins, "refresh_ffmpeg_mac_arm64", fake_arm)
     with pytest.raises(RuntimeError):
         refresh_pins.run(
             _pins_for_run(), FakeMirror(), alerts_out=str(path), workdir=str(tmp_path)
         )
-    assert [o[0] for o in order] == ["check", "check_mirrors", "refresh"]
-    assert path.read_text(encoding="utf-8") == f"{alert}\n{mirror_alert}\n"
+    assert [o[0] for o in order] == ["arm64", "check_mirrors", "refresh"]
+    expected = f"{arm_alert}\n{mirror_alert}\n"
+    assert seen["file_at_refresh"] == expected
+    assert path.read_text(encoding="utf-8") == expected
 
 
 def test_run_passes_refresh_result_through_and_keeps_arm64(monkeypatch, tmp_path):
+    """arm64 が変わらないとき、変更の一覧には足さず、状況の先頭に足す。"""
     pins = _pins_for_run()
     before = json.loads(json.dumps(pins))
     order = _stub_run(monkeypatch, refresh=lambda p: ({"new": True}, ["c"], ["s"]))
-    monkeypatch.setattr(refresh_pins, "check_ffmpeg_mac_arm64", lambda pin, **kw: ["x"])
     new_pins, changes, statuses, alerts = refresh_pins.run(
         pins, FakeMirror(), workdir=str(tmp_path)
     )
-    assert (new_pins, changes, statuses) == ({"new": True}, ["c"], ["s"])
-    assert alerts == ["x"]
+    assert new_pins == {"new": True} and changes == ["c"]
+    assert statuses == ["arm64 の状況", "s"]
+    assert alerts == []
     assert pins == before
-    assert [o[0] for o in order] == ["check_mirrors", "refresh", "unmirrored"]
-    assert order[2][1].get("repair") is False
+    assert [o[0] for o in order] == ["arm64", "check_mirrors", "refresh", "unmirrored"]
+    assert order[3][1].get("repair") is False
 
 
 def test_run_merges_unmirrored_changes(monkeypatch, tmp_path):
@@ -2283,21 +2625,18 @@ def test_run_merges_unmirrored_changes(monkeypatch, tmp_path):
         "mirror_unmirrored",
         lambda p, m, w, **kw: ({**p, "mirrored": True}, ["mac"]),
     )
-    monkeypatch.setattr(refresh_pins, "check_ffmpeg_mac_arm64", lambda pin, **kw: [])
-    new_pins, changes, _s, _a = refresh_pins.run(
+    new_pins, changes, statuses, _a = refresh_pins.run(
         _pins_for_run(), FakeMirror(), workdir=str(tmp_path)
     )
     assert new_pins["mirrored"] is True
     assert changes == ["deno", "mac"]
+    assert statuses == ["arm64 の状況", "s", "mac"]
 
 
-def test_run_mirror_only_repairs_and_skips_arm64_page(monkeypatch, tmp_path):
-    order = _stub_run(monkeypatch)
-    monkeypatch.setattr(
-        refresh_pins,
-        "check_ffmpeg_mac_arm64",
-        lambda *a, **k: pytest.fail("ページを見た"),
-    )
+def test_run_mirror_only_repairs_and_skips_arm64(monkeypatch, tmp_path):
+    """R5: --mirror-only では arm64 を追わない（配布元にも触れない）。"""
+    order = _stub_run(monkeypatch, stub_arm=False)
+    w = _MrWorld(monkeypatch)
     refresh_pins.run(
         _pins_for_run(),
         FakeMirror(),
@@ -2305,44 +2644,87 @@ def test_run_mirror_only_repairs_and_skips_arm64_page(monkeypatch, tmp_path):
         mirror_only=True,
         force_btbn=True,
     )
+    assert w.urls() == []
+    assert "arm64" not in [o[0] for o in order]
     kinds = {o[0]: o[1] for o in order}
     assert kinds["refresh"] == {"force_btbn": True, "mirror_only": True}
     assert kinds["unmirrored"].get("repair") is True
 
 
-def test_run_with_real_check_does_not_touch_arm64_pin(monkeypatch, tmp_path):
+def test_run_mirror_only_statuses_have_no_arm64_status(monkeypatch, tmp_path):
+    _stub_run(monkeypatch, refresh=lambda p: (p, [], ["s"]), stub_arm=False)
+    _w = _MrWorld(monkeypatch)
+    _p, _c, statuses, _a = refresh_pins.run(
+        _pins_for_run(), FakeMirror(), workdir=str(tmp_path), mirror_only=True
+    )
+    assert statuses == ["s"]
+
+
+def _run_with_world(monkeypatch, tmp_path, pins, w, alerts_out=None, refresh=None):
+    order = _stub_run(monkeypatch, refresh=refresh, stub_arm=False)
+    result = refresh_pins.run(
+        pins, w.mirror, alerts_out=alerts_out, workdir=str(tmp_path)
+    )
+    return result, order
+
+
+def test_run_takes_arm64_into_a_copy_and_reports_it_first(monkeypatch, tmp_path):
+    """R1・R6: 取り込んだ arm64 だけ差し替えた写しを渡し、もとの pins は変えない。"""
+    w = _MrWorld(monkeypatch)
     pins = _pins_for_run()
-    pins["ffmpeg-mac"]["arm64"]["ffmpeg"]["sha256"] = "0" * 64
     before = json.loads(json.dumps(pins))
-    monkeypatch.setattr(
-        refresh_pins, "_http_text", lambda url, headers=None: _page("9.1")
-    )
-    monkeypatch.setattr(refresh_pins, "_url_ok", lambda url, **kw: "ok")
-    _stub_run(monkeypatch)
-    new_pins, _c, _s, alerts = refresh_pins.run(
-        pins, FakeMirror(), workdir=str(tmp_path)
-    )
-    assert _stale(alerts)
-    assert pins == before
-    assert new_pins["ffmpeg-mac"]["arm64"] == before["ffmpeg-mac"]["arm64"]
+    got: dict = {}
 
+    def refresh(p):
+        got["refresh"] = p
+        return p, ["deno: 1 → 2"], ["deno の状況"]
 
-def _run_with_real_check(monkeypatch, tmp_path, pins, alerts_out=None):
-    monkeypatch.setattr(
-        refresh_pins, "_http_text", lambda url, headers=None: _page("9.1")
+    (new_pins, changes, statuses, alerts), _order = _run_with_world(
+        monkeypatch, tmp_path, pins, w, refresh=refresh
     )
-    monkeypatch.setattr(refresh_pins, "_url_ok", lambda url, **kw: "ok")
-    _stub_run(monkeypatch)
-    return refresh_pins.run(
-        pins, FakeMirror(), alerts_out=alerts_out, workdir=str(tmp_path)
-    )
-
-
-def test_run_does_not_alert_on_x86_arm_version_difference_alone(monkeypatch, tmp_path):
-    pins = _pins_for_run()
-    pins["ffmpeg-mac"]["x86_64"]["version"] = "9.2"
-    _new, _c, _s, alerts = _run_with_real_check(monkeypatch, tmp_path, pins)
+    assert pins == before  # もとの pins は書き換えない
+    arm = new_pins["ffmpeg-mac"]["arm64"]
+    assert arm["ffmpeg"]["upstream_url"] == _mr_url(1799999999, "9.1", "ffmpeg")
+    assert got["refresh"]["ffmpeg-mac"]["arm64"] == arm
     assert alerts == []
+    assert changes[0].startswith("ffmpeg-mac arm64: 9.1（")
+    assert changes[1:] == ["deno: 1 → 2"]
+    assert statuses[0] == changes[0]
+    assert statuses[1:] == ["deno の状況"]
+    # R6: arm64 の追従は x86_64 や他のコンポーネントを書き換えない
+    assert new_pins["ffmpeg-mac"]["x86_64"] == before["ffmpeg-mac"]["x86_64"]
+    for key in ("deno", "ffmpeg-win", "ffmpeg-linux"):
+        assert new_pins[key] == before[key]
+
+
+def test_run_checks_mirrors_with_original_pins(monkeypatch, tmp_path):
+    """点検はもとの pins で行う（新しい arm64 のミラーを先に置いていても）。"""
+    w = _MrWorld(monkeypatch)
+    pins = _pins_for_run()
+    seen: dict = {}
+    _stub_run(monkeypatch, stub_arm=False)
+
+    def fake_check(p, mirror):
+        seen["check"] = p
+        return []
+
+    monkeypatch.setattr(refresh_pins, "check_mirrors", fake_check)
+    refresh_pins.run(pins, w.mirror, workdir=str(tmp_path))
+    assert seen["check"] is pins
+    assert seen["check"]["ffmpeg-mac"]["arm64"]["ffmpeg"]["upstream_url"] == _mr_url(
+        _ARM_ID, "9.1", "ffmpeg"
+    )
+
+
+def test_run_unchanged_arm64_is_status_only(monkeypatch, tmp_path):
+    """変更なしなら、変更の一覧には載せず、状況の先頭にだけ載せる。"""
+    w = _MrWorld(monkeypatch, latest=(_ARM_ID, "9.1"))
+    (new_pins, changes, statuses, alerts), _o = _run_with_world(
+        monkeypatch, tmp_path, _pins_for_run(), w
+    )
+    assert changes == [] and alerts == []
+    assert "変更なし" in statuses[0]
+    assert new_pins["ffmpeg-mac"]["arm64"] == _arm_pin_91()
 
 
 def test_run_writes_empty_alerts_file_when_no_alerts(monkeypatch, tmp_path):
@@ -2351,12 +2733,149 @@ def test_run_writes_empty_alerts_file_when_no_alerts(monkeypatch, tmp_path):
     作らないと、ワークフローの失敗ステップが「成功したのにファイルが無い」と
     判定して、警告の無い週も毎週失敗する。
     """
+    w = _MrWorld(monkeypatch, latest=(_ARM_ID, "9.1"))
     path = tmp_path / "alerts.txt"
-    _new, _c, _s, alerts = _run_with_real_check(
-        monkeypatch, tmp_path, _pins_for_run(), alerts_out=str(path)
+    (_p, _c, _s, alerts), _o = _run_with_world(
+        monkeypatch, tmp_path, _pins_for_run(), w, alerts_out=str(path)
     )
     assert alerts == []
     assert path.exists() and path.read_bytes() == b""
+
+
+def test_run_does_not_alert_on_x86_arm_version_difference_alone(monkeypatch, tmp_path):
+    w = _MrWorld(monkeypatch, latest=(_ARM_ID, "9.1"))
+    pins = _pins_for_run()
+    pins["ffmpeg-mac"]["x86_64"]["version"] = "9.2"
+    (_p, _c, _s, alerts), _o = _run_with_world(monkeypatch, tmp_path, pins, w)
+    assert alerts == []
+
+
+def test_run_arm64_failure_writes_alert_and_still_refreshes(monkeypatch, tmp_path):
+    """R3: arm64 の失敗は警告にして、他のピンの更新は続ける。"""
+    w = _MrWorld(monkeypatch)
+    url = _latest_url("ffmpeg")
+    w.answers[url] = [_http_error(url, 404)]
+    path = tmp_path / "alerts.txt"
+    pins = _pins_for_run()
+    before_arm = json.loads(json.dumps(pins["ffmpeg-mac"]["arm64"]))
+    (new_pins, changes, statuses, alerts), order = _run_with_world(
+        monkeypatch,
+        tmp_path,
+        pins,
+        w,
+        alerts_out=str(path),
+        refresh=lambda p: ({**p, "deno": {"v": 2}}, ["deno: 1 → 2"], ["deno の状況"]),
+    )
+    expected = f"{refresh_pins._ALERT_ARM64}: HTTP 404。{refresh_pins._RERUN_HINT}"
+    assert path.read_text(encoding="utf-8") == expected + "\n"
+    assert alerts == [expected]
+    assert "refresh" in [o[0] for o in order]
+    assert changes == ["deno: 1 → 2"]
+    assert new_pins["deno"] == {"v": 2}
+    assert new_pins["ffmpeg-mac"]["arm64"] == before_arm
+    assert statuses[0] == "ffmpeg-mac arm64: 見送り（警告を参照）"
+
+
+def test_run_arm64_success_then_refresh_failure_keeps_empty_alerts_file(
+    monkeypatch, tmp_path
+):
+    """R4: 他の配布元で例外になっても、警告ファイルはその前に書かれている。"""
+    w = _MrWorld(monkeypatch)
+    path = tmp_path / "alerts.txt"
+
+    def boom(p):
+        raise RuntimeError("evermeet down")
+
+    with pytest.raises(RuntimeError, match="evermeet down"):
+        _run_with_world(
+            monkeypatch,
+            tmp_path,
+            _pins_for_run(),
+            w,
+            alerts_out=str(path),
+            refresh=boom,
+        )
+    assert path.exists() and path.read_bytes() == b""
+
+
+def test_run_arm64_alert_survives_refresh_failure(monkeypatch, tmp_path):
+    """R4b: arm64 が失敗して refresh_pins() も例外のとき、arm64 の警告が残る。"""
+    w = _MrWorld(monkeypatch)
+    _bad_location(307, "https://evil.example/x")(w, None)
+    path = tmp_path / "alerts.txt"
+
+    def boom(p):
+        raise RuntimeError("evermeet down")
+
+    with pytest.raises(RuntimeError, match="evermeet down"):
+        _run_with_world(
+            monkeypatch,
+            tmp_path,
+            _pins_for_run(),
+            w,
+            alerts_out=str(path),
+            refresh=boom,
+        )
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith(f"{refresh_pins._ALERT_ARM64}: ")
+    assert "evil.example" not in lines[0]
+
+
+def test_run_talks_only_to_martin_riedl(monkeypatch, tmp_path):
+    """R7: arm64 の追従が配布元として通信する先は martin-riedl.de だけ。"""
+    w = _MrWorld(monkeypatch)
+    _run_with_world(monkeypatch, tmp_path, _pins_for_run(), w)
+    assert w.loc_calls and w.text_calls and w.fetch_calls
+    assert all(u.startswith("https://ffmpeg.martin-riedl.de/") for u in w.urls())
+
+
+def test_main_writes_pins_json_when_arm64_is_taken(monkeypatch, tmp_path):
+    """R1: main() を通して、取り込んだ arm64 が pins.json に書かれる。
+
+    run() が pins をその場で書き換えると、`new_pins != pins` が偽になって
+    書かれなくなる。run() は偽物にせず、通信とミラーだけを偽物にする。
+    """
+    w = _MrWorld(monkeypatch)
+    pins = _pins_for_run()
+    pins_path = tmp_path / "pins.json"
+    pins_path.write_text(json.dumps(pins), encoding="utf-8")
+    seen: dict = {}
+    _stub_run(monkeypatch, stub_arm=False)
+
+    def fake_check(p, mirror):
+        seen["check_arm"] = p["ffmpeg-mac"]["arm64"]
+        return []
+
+    monkeypatch.setattr(refresh_pins, "check_mirrors", fake_check)
+    monkeypatch.setattr(refresh_pins.db, "_load_pins", lambda: pins)  # 同じ物を返す
+    monkeypatch.setattr(refresh_pins.db, "PINS_PATH", str(pins_path))
+    monkeypatch.setattr(refresh_pins, "Mirror", lambda: w.mirror)
+    monkeypatch.delenv("GITHUB_REF", raising=False)
+    summary = tmp_path / "body.md"
+    alerts_out = tmp_path / "alerts.txt"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "refresh_pins.py",
+            "--summary-out",
+            str(summary),
+            "--alerts-out",
+            str(alerts_out),
+        ],
+    )
+    assert refresh_pins.main() == 0
+    written = json.loads(pins_path.read_text(encoding="utf-8"))
+    for tool in _TOOLS:
+        assert written["ffmpeg-mac"]["arm64"][tool]["upstream_url"] == _mr_url(
+            1799999999, "9.1", tool
+        )
+    assert seen["check_arm"] == _arm_pin_91()  # 点検はもとの pins
+    assert written["ffmpeg-mac"]["x86_64"] == _pins_for_run()["ffmpeg-mac"]["x86_64"]
+    body = summary.read_text(encoding="utf-8")
+    assert "ffmpeg-mac arm64: 9.1（" in body
+    assert alerts_out.read_bytes() == b""
 
 
 def _main(monkeypatch, tmp_path, argv, *, github_ref=None, alerts=()):
@@ -2402,7 +2921,7 @@ def test_main_exits_zero_with_alerts_and_wires_outputs(monkeypatch, tmp_path):
     """
     summary_path = tmp_path / "body.md"
     alerts_path = tmp_path / "alerts.txt"
-    alert = f"{refresh_pins._ALERT_STALE}: ffmpeg（ページ 9.2 / ピン 9.1）"
+    alert = f"{refresh_pins._ALERT_ARM64}: HTTP 404。{refresh_pins._RERUN_HINT}"
     code, rec, _ = _main(
         monkeypatch,
         tmp_path,

@@ -53,8 +53,8 @@
 
 ## 次にやること
 
-1. テスト先行（C3〜C10 のテストを先に書いて red を記録する）
-2. 実装 → green → 変異 → red
-3. ユーザーの了承を得てミラーを作り、ピンを差し替える → ドライラン（release・update-binaries）→ `codesign -dv` の実物をフィクスチャに足す
+1. テスト先行と実装を `implementer` 2 本に委譲中（2026-12-16）。ブリーフは `.brief/430-arm64-ffmpeg-source.md`（A: refresh_pins・download_binaries・update-binaries）と `.brief/430-check-mac-ffmpeg.md`（B: check_mac_ffmpeg・release.yml・check-mac-ffmpeg.yml）。委譲時の HEAD は `2f261b4`。実物のフィクスチャ `tests/data/martin_riedl_arm64_9.1/`（.sha256 と 307 の Location）は主エージェントが取得済み
+2. 報告を受けたら、検証を自分で回し直す → 1 コミット目（コード・テスト。`bin/pins.json` は osxexperts のまま）→ 変異 → red の表
+3. ユーザーの了承を得てミラーを作り、ピンを差し替える（2 コミット目。実物のピンとフィクスチャの突き合わせのテストも足す）→ ドライラン（release・check-mac-ffmpeg・update-binaries）→ `codesign -dv` と `otool -l` の実物をフィクスチャに足す
 
 訂正ログ: 0 件

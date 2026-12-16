@@ -985,6 +985,96 @@ def test_mac_arm64_missing_sha_is_not_retried(_mac_arm64_env, monkeypatch):
     assert sleeps == []
 
 
+# #430 arm64 は martin-riedl.de（verify: zip）。未知の verify は取得の前に止める
+
+_FF_ZIP = _zip_bytes("ffmpeg", _FF)
+_FP_ZIP = _zip_bytes("ffprobe", _FP)
+
+
+@pytest.fixture
+def _mac_arm64_zip_env(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    ffmpeg_dir = bin_dir / "ffmpeg"
+    ffmpeg_dir.mkdir(parents=True)
+    monkeypatch.setattr(download_binaries, "BIN_DIR", str(bin_dir))
+    monkeypatch.setattr(download_binaries.platform, "machine", lambda: "arm64")
+    pins = {
+        "ffmpeg-mac": {
+            "arm64": {
+                "version": "9.1",
+                "verify": "zip",
+                "ffmpeg": {
+                    "url": "https://example.invalid/ff.zip",
+                    "sha256": _digest(_FF_ZIP),
+                },
+                "ffprobe": {
+                    "url": "https://example.invalid/fp.zip",
+                    "sha256": _digest(_FP_ZIP),
+                },
+            }
+        }
+    }
+    monkeypatch.setattr(download_binaries, "_load_pins", lambda: pins)
+    sleeps: list[float] = []
+    monkeypatch.setattr(download_binaries.time, "sleep", sleeps.append)
+    return pins, ffmpeg_dir, sleeps
+
+
+def test_mac_arm64_zip_verify_extracts_when_zip_sha_matches(
+    _mac_arm64_zip_env, monkeypatch
+):
+    """D1: verify: zip なら zip の sha256 で照合し、展開して両方を置く。"""
+    _pins, ffmpeg_dir, sleeps = _mac_arm64_zip_env
+    fake = _run_mac(monkeypatch, ffmpeg_dir, [_FF_ZIP, _FP_ZIP])
+    assert len(fake.calls) == 2
+    assert sleeps == []
+    assert (ffmpeg_dir / "ffmpeg").read_bytes() == _FF
+    assert (ffmpeg_dir / "ffprobe").read_bytes() == _FP
+
+
+def test_mac_arm64_zip_verify_fails_when_zip_sha_differs(
+    _mac_arm64_zip_env, monkeypatch
+):
+    """D2: zip の sha256 が合わなければ、短い取り直しの後に失敗し、何も置かない。"""
+    pins, ffmpeg_dir, sleeps = _mac_arm64_zip_env
+    pins["ffmpeg-mac"]["arm64"]["ffmpeg"]["sha256"] = "0" * 64
+    fake = _FakeDownload([_FF_ZIP] * 3)
+    monkeypatch.setattr(download_binaries, "_download", fake)
+    with pytest.raises(RuntimeError, match="sha256"):
+        download_binaries._download_ffmpeg_macos(
+            str(ffmpeg_dir), str(ffmpeg_dir / "ffmpeg"), str(ffmpeg_dir / "ffprobe")
+        )
+    assert len(fake.calls) == 3  # 取り直した（binary と違い、zip の照合は取得の中）
+    assert sleeps == [2.0, 4.0]
+    assert not (ffmpeg_dir / "ffmpeg").exists()
+
+
+def test_mac_arm64_unknown_verify_fails_before_any_download(
+    _mac_arm64_zip_env, monkeypatch
+):
+    """D3: verify が zip / binary 以外なら、取得の前に設定エラーで止める。"""
+    pins, ffmpeg_dir, sleeps = _mac_arm64_zip_env
+    pins["ffmpeg-mac"]["arm64"]["verify"] = "gzip"
+    fake = _FakeDownload([_FF_ZIP, _FP_ZIP])
+    monkeypatch.setattr(download_binaries, "_download", fake)
+    with pytest.raises(download_binaries.PinConfigError, match="verify"):
+        download_binaries._download_ffmpeg_macos(
+            str(ffmpeg_dir), str(ffmpeg_dir / "ffmpeg"), str(ffmpeg_dir / "ffprobe")
+        )
+    assert fake.calls == []
+    assert sleeps == []
+
+
+def test_third_party_notices_ffmpeg_mac_arm64_points_to_martin_riedl(tmp_path):
+    """D5: macOS arm64 の入手元は martin-riedl.de とそのビルドスクリプトを案内する。"""
+    out = download_binaries.write_third_party_notices(str(tmp_path))
+    with open(out, encoding="utf-8") as fh:
+        text = fh.read()
+    assert "https://ffmpeg.martin-riedl.de/" in text
+    assert "https://git.martin-riedl.de/ffmpeg/build-script" in text
+    assert "osxexperts" not in text
+
+
 # C10 実物との突き合わせ（ローカルの http.server で urlopen の経路ごと通す）
 
 

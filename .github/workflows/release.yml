@@ -87,6 +87,13 @@ jobs:
       - run: uv sync
       - name: Download bundled binaries (auto-accept GPL)
         run: uv run python scripts/download_binaries.py --yes   # spec 内の再呼び出しは既存ファイルありでスキップ
+      # 配布元（ffmpeg.martin-riedl.de）の Developer ID 署名・アーキテクチャ・最低の
+      # macOS・変換のスモークを確かめる。PyInstaller が署名を付け直すので、配布元の
+      # 署名はこの位置でだけ確かめられる（#430。docs/build.md「macOS arm64 の自動追従と
+      # 署名の確認」）。
+      - name: Check bundled ffmpeg signature and smoke (macOS arm64)
+        if: runner.os == 'macOS' && matrix.macos_arch == 'arm64'
+        run: uv run python scripts/check_mac_ffmpeg.py
       # 同梱 ffmpeg のスモーク（#272）: BtbN linux ビルドはコーデック等を静的に
       # 組み込み glibc コアのみ動的リンクする。動的依存が glibc コア（whitelist）
       # の範囲内であることを ldd で確認し（範囲外の .so 依存＝配布物が壊れる構成は

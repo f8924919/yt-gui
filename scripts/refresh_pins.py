@@ -15,6 +15,10 @@ version / url / sha256 を更新する（docs/research/binary-supply-chain.md §
   `refresh_pins()` が 1 回だけ行い、win / linux を同じタグ・同じ版に揃える（#272）。
   ミラーした版は消えないので、BtbN が古い `autobuild-*` タグを消してもビルドは
   壊れない（版が同じでも週次で再ピンしていた決まりは #419 でやめた）。
+- macOS arm64 は ffmpeg.martin-riedl.de の最新のリリースビルドを、ビルド単位
+  （`<ID>_<版>`）で追う（#430）。配布元が zip ごとに公開する `.sha256` と照合して
+  ミラーする。取得・照合できないときは arm64 だけ見送って警告にし、他のピンの更新は
+  止めない。仕様は docs/build.md「macOS arm64 の自動追従と署名の確認」。
 - `--mirror-only` は、ミラーされていない・壊れたピンのミラーだけを行う（手元の
   マシンからの初回の移行・復旧・人手の更新用。`gh` の認証を使う）。
 
@@ -298,7 +302,11 @@ def _mirror_body(
     elif component == "mac-x86_64":
         lines.append("- 配布元が示すソースの案内: https://evermeet.cx/ffmpeg/")
     else:
-        lines.append("- 配布元が示すソースの案内: https://www.osxexperts.net/")
+        lines.append(
+            "- 配布元が示すソースの案内: https://ffmpeg.martin-riedl.de/ "
+            "（ビルドスクリプト: https://git.martin-riedl.de/ffmpeg/build-script 。"
+            "版ごとの commit は配布元が示していない）"
+        )
     lines += ["", "## sha256", ""]
     lines += [f"- `{name}`: `{shas[name]}`" for name in sorted(shas)]
     return "\n".join(lines) + "\n"
@@ -433,7 +441,7 @@ class Mirror:
 def _asset_problem(release: dict | None, name: str, sha: str | None) -> str | None:
     """アセットの問題を返す（無ければ `None`）。
 
-    `sha` が `None` なら digest は見ない（arm64 の台帳は展開後の値のため）。
+    `sha` が `None` なら digest は見ない（台帳が展開後の値の `verify: binary` のピン）。
     """
     if release is None:
         return "Release が無い"
@@ -591,19 +599,37 @@ def _btbn_commit_for_new_release(
     return _btbn_build_commit(tags.pop())
 
 
+def _verify_of(pins: dict, component: str) -> str:
+    """ピンの照合の方式（`zip`: zip の sha256 / `binary`: 展開後のバイナリの sha256）。
+
+    `mac-<arch>` はピンの `verify`（キーが無ければ `zip`）、それ以外は `zip`。
+    `zip` でも `binary` でもない値は設定の誤りとして `ValueError` にする。
+    """
+    verify = "zip"
+    if component.startswith("mac-"):
+        verify = pins["ffmpeg-mac"][component.removeprefix("mac-")].get("verify", "zip")
+    if verify not in ("zip", "binary"):
+        raise ValueError(f"{component}: verify の値が不正: {verify!r}")
+    return str(verify)
+
+
 def mirror_unmirrored(
     pins: dict, mirror: Any, workdir: str, *, repair: bool = False
 ) -> tuple[dict, list[str]]:
     """ミラーされていない（mac）・ミラーが無い / 壊れている（全部）ピンをミラーする。
 
     配布元（`upstream_url`、無ければ `url`）から取得し、台帳の sha256 と照合してから
-    （arm64 は展開後のバイナリ）置く。BtbN でミラーされていないピンは
+    （`verify: binary` のピンは展開後のバイナリ）置く。BtbN でミラーされていないピンは
     `refresh_pins()` が最新の autobuild から取り直すので、ここでは扱わない。
     書き換えた pins の写しと、変更の説明を返す。
     """
     new = json.loads(json.dumps(pins))
     changes = []
-    for component, version, entries in _mirror_groups(new):
+    groups = _mirror_groups(new)
+    # verify の値の誤りは、何かをミラーする前にすべて確かめる
+    verifies = {component: _verify_of(new, component) for component, _v, _e in groups}
+    for component, version, entries in groups:
+        binary = verifies[component] == "binary"
         mirrored = [_is_mirror_url(str(e["url"])) for _label, e in entries]
         if component in ("win", "linux") and not all(mirrored):
             continue
@@ -615,7 +641,7 @@ def mirror_unmirrored(
                 assert tag is not None
                 if tag not in cache:
                     cache[tag] = mirror.get(tag)
-                sha = None if component == "mac-arm64" else e.get("sha256")
+                sha = None if binary else e.get("sha256")
                 if _asset_problem(cache[tag], e["url"].rsplit("/", 1)[-1], sha):
                     needs = True
         if not needs:
@@ -627,7 +653,7 @@ def mirror_unmirrored(
             if _is_mirror_url(src):
                 raise RuntimeError(f"{label}: 配布元の URL（upstream_url）が無い")
             path, sha = _fetch_file(src, os.path.join(workdir, component), label)
-            if component == "mac-arm64":
+            if binary:
                 tool = label.rsplit(" ", 1)[-1]
                 actual = _binary_sha_in_zip(path, tool)
             else:
@@ -671,12 +697,15 @@ def mirror_unmirrored(
 def check_mirrors(pins: dict, mirror: Any) -> list[str]:
     """pins が指すミラーのアセットの有無・state・digest を確かめ、警告を返す。
 
-    arm64 の台帳は展開後の値なので digest は比べない。ミラーでないピンは
-    `mirror_unmirrored()` が扱うので見ない。例外は型名だけの警告に変える。
+    台帳が展開後の値の `verify: binary` のピンは digest を比べない（存在と state
+    だけ見る）。ミラーでないピンは `mirror_unmirrored()` が扱うので見ない。例外は型名
+    だけの警告に変える。ただし `verify` の値の誤りは設定の誤りなので、警告に変えず
+    `ValueError` のまま送出する。
     """
     alerts = []
     cache: dict[str, Any] = {}
     for component, _version, entries in _mirror_groups(pins):
+        binary = _verify_of(pins, component) == "binary"
         for label, e in entries:
             url = str(e["url"])
             if not _is_mirror_url(url):
@@ -687,7 +716,7 @@ def check_mirrors(pins: dict, mirror: Any) -> list[str]:
             try:
                 if tag not in cache:
                     cache[tag] = mirror.get(tag)
-                sha = None if component == "mac-arm64" else str(e.get("sha256"))
+                sha = None if binary else str(e.get("sha256"))
                 problem = _asset_problem(cache[tag], name, sha)
             except Exception as exc:
                 problem = f"点検できなかった（{type(exc).__name__}）"
@@ -801,12 +830,8 @@ def refresh_ffmpeg_win(
 
 def refresh_ffmpeg_mac(old: dict, mirror: Any, workdir: str) -> tuple[dict, str]:
     # x86_64 は evermeet.cx の info API の版が変わったときだけ取得してミラーする。
-    # 版が同じなら取得せず、ピンも書き換えない（#419）。arm64（osxexperts.net）は
-    # API も署名サイドカーも無く、公開値はページ HTML 上の展開後バイナリ sha256 の
-    # ため自動スクレイピングはせず、更新はページの公開値を人手で確認する運用とする
-    # （docs/research/binary-supply-chain.md §5）。ここでは arm64 を現状維持する。
-    # ただしピンが古くなったことは別途検知して知らせる（#412。docs/build.md
-    # 「macOS arm64 のピンの古さの検知」）。
+    # 版が同じなら取得せず、ピンも書き換えない（#419）。arm64 は
+    # `refresh_ffmpeg_mac_arm64` が扱う（#430）。ここでは引き継ぐだけ。
     new = dict(old)
     old_x86 = old["x86_64"]
     infos = {
@@ -820,10 +845,10 @@ def refresh_ffmpeg_mac(old: dict, mirror: Any, workdir: str) -> tuple[dict, str]
         )
     version = versions["ffmpeg"]
     arm_version = old["arm64"]["version"]
-    arm_note = f"arm64={arm_version}（osxexperts.net・手動更新）"
+    arm_note = f"arm64={arm_version}（martin-riedl.de）"
     if not _same_version(version, arm_version):
-        # 版の差は判定に使わない（osxexperts の追従待ちの間は正当にずれる。#412）
-        arm_note += "（x86_64 と版が異なる: osxexperts の追従待ちの可能性）"
+        # 版の差は判定に使わない（配布元ごとに追従の時期が違うので正当にずれる）
+        arm_note += "（x86_64 と版が異なる）"
     need = version != old_x86.get("version") or any(
         not old_x86.get(tool, {}).get("sha256") for tool in ("ffmpeg", "ffprobe")
     )
@@ -924,29 +949,37 @@ def refresh_ffmpeg_linux(
     )
 
 
-# --- macOS arm64（osxexperts.net）のピンの古さの検査（#412） -----------------
-# 再ピンはしない（sha256 は人がページの公開値で確認して登録する）。ここでは
-# ページ上の Apple Silicon 版とピンを比べ、古い・検査できないときに警告を返す。
-# 仕様: docs/build.md「macOS arm64 のピンの古さの検知」。
+# --- macOS arm64（ffmpeg.martin-riedl.de）の自動追従（#430） ----------------------
+# 仕様: docs/build.md「macOS arm64 の自動追従と署名の確認」。最新のリリースビルドを
+# ビルド単位（`<ID>_<版>`）で追い、配布元が zip ごとに公開する `.sha256` と照合して
+# ミラーし、ピンを新しい dict にして返す。取得・照合できないときは arm64 だけ見送り、
+# 警告にする（他のピンの更新は止めない）。
 #
-# 警告文には、正規表現で絞った値（版・固定ホストの URL・sha256・HTTP の結果・
-# 例外の型名）と固定の文言だけを入れる。第三者のページの HTML や例外メッセージの
-# 生の文字列は、ジョブログ（`::error::`）と PR 本文に流れるので入れない。
+# 警告文には、正規表現で絞った値（版・ID・固定ホストの URL・HTTP の状態・例外の型名）と
+# 固定の文言だけを入れる。第三者の応答の本文や、例外メッセージの生の文字列は、
+# ジョブログ（`::error::`）と PR 本文に流れるので入れない。
 
-_OSXEXPERTS_URL = "https://www.osxexperts.net/"
+_MR_HOST = "https://ffmpeg.martin-riedl.de"
+_MR_LATEST = _MR_HOST + "/redirect/latest/macos/arm64/release/{tool}.zip"
+# 実物の Location は相対パス（`/download/macos/arm64/<ID>_<版>/<tool>.zip`）
+_MR_LOCATION_RE = re.compile(
+    r"(?:https://ffmpeg\.martin-riedl\.de)?/download/macos/arm64/(\d+)_("
+    + _MAC_VERSION_RE
+    + r")/(ffmpeg|ffprobe)\.zip"
+)
 _ARM64_TOOLS = ("ffmpeg", "ffprobe")
-_ALERT_STALE = "arm64 のピンが古い"
-_ALERT_UNCHECKED = "arm64 のピンを検査できなかった"
+_ALERT_ARM64 = "arm64 のピンを更新できなかった"
 _RERUN_HINT = "一時的な失敗なら workflow_dispatch で再実行して再現するか確認する"
-# ページ取得の一時的な失敗（5xx・429・接続失敗）で取得し直すまでの待ち秒数（計 3 回）
+# 一時的な失敗（5xx・429・接続失敗）で取得し直すまでの待ち秒数（計 3 回）
 _PAGE_RETRY_WAITS = (10.0, 30.0)
 
 
-class ArmPageError(RuntimeError):
-    """osxexperts.net のページから Apple Silicon 版を読めない。
+class _ArmError(RuntimeError):
+    """arm64 の追従の失敗。メッセージは自分で組み立てた文言（警告にそのまま入れる）。"""
 
-    ページの構造の変化か、ランナーへのブロック。
-    """
+
+class _ArmMirrorError(_ArmError):
+    """arm64 のミラーの作成・照合の失敗。"""
 
 
 def _strip_trailing_zero(version: str) -> str:
@@ -958,76 +991,6 @@ def _same_version(a: str, b: str) -> bool:
     return _strip_trailing_zero(a) == _strip_trailing_zero(b)
 
 
-def _arm_link_tokens(version: str) -> set[str]:
-    """版に対応するリンクの数字の候補（9.1 → 91、9.0 → 90 または 9）。
-
-    osxexperts は 9.0 を `ffmpeg9arm.zip`、9.1 を `ffmpeg91arm.zip` と名付けている。
-    """
-    return {version.replace(".", ""), _strip_trailing_zero(version).replace(".", "")}
-
-
-def _parse_osxexperts_arm64(html: str) -> dict[str, tuple[str, str]]:
-    """ページから Apple Silicon 版の ffmpeg / ffprobe の `(版, URL)` を読む。
-
-    ツールごとに、リンク `href="https://www.osxexperts.net/<tool><数字>arm.zip"` と
-    文言 `Download <tool> <版> (Apple Silicon)` をちょうど 1 件ずつ探し、リンクの数字が
-    文言の版に対応するときだけ採用する（版は文言を正とする）。見つからない・複数ある・
-    食い違うときは `ArmPageError`。Intel 版（`...intel.zip` / `(Intel)`）と ffplay は
-    ツール名と `arm.zip` / `(Apple Silicon)` で絞るので拾わない。
-    """
-    result = {}
-    for tool in _ARM64_TOOLS:
-        links = re.findall(
-            r'href="(https://www\.osxexperts\.net/' + tool + r'(\d+)arm\.zip)"', html
-        )
-        texts = re.findall(
-            r"Download " + tool + r" (\d+(?:\.\d+)*) \(Apple Silicon\)", html
-        )
-        if len(links) != 1 or len(texts) != 1:
-            raise ArmPageError(
-                f"{tool}: Apple Silicon 版のリンク {len(links)} 件・"
-                f"文言 {len(texts)} 件"
-            )
-        (url, token), version = links[0], texts[0]
-        if token not in _arm_link_tokens(version):
-            raise ArmPageError(
-                f"{tool}: リンクの数字 {token} と文言の版 {version} が食い違う"
-            )
-        result[tool] = (version, url)
-    return result
-
-
-def _url_ok(url: str, open_fn: Callable[..., Any] = urllib.request.urlopen) -> str:
-    """ピンの URL が取れるかを、本体を落とさずに確かめる。
-
-    HEAD（405 / 501 なら `Range: bytes=0-0` の GET）で問い合わせ、
-    `"ok"`（取れる zip）/ `"gone"`（404・410、別 URL へのリダイレクト、zip でない応答）/
-    `"error"`（タイムアウト・5xx・接続失敗など。古いとは言えない）を返す。
-    """
-    attempts = (
-        urllib.request.Request(url, headers=_UA, method="HEAD"),
-        urllib.request.Request(
-            url, headers={**_UA, "Range": "bytes=0-0"}, method="GET"
-        ),
-    )
-    for i, req in enumerate(attempts):
-        try:
-            with open_fn(req, timeout=60) as resp:
-                ctype = str(resp.headers.get("Content-Type", "")).split(";")[0].strip()
-                if resp.geturl() != url or ctype != "application/zip":
-                    return "gone"
-                return "ok"
-        except urllib.error.HTTPError as e:
-            if e.code in (404, 410):
-                return "gone"
-            if e.code in (405, 501) and i == 0:
-                continue  # HEAD 非対応 → Range GET
-            return "error"
-        except urllib.error.URLError, OSError:
-            return "error"
-    return "error"
-
-
 def _is_transient(e: BaseException) -> bool:
     """取得し直せば直りうる失敗か（5xx・429・接続失敗・タイムアウト）。"""
     if isinstance(e, urllib.error.HTTPError):
@@ -1035,19 +998,15 @@ def _is_transient(e: BaseException) -> bool:
     return isinstance(e, (urllib.error.URLError, OSError))
 
 
-def _fetch_page(fetch: Callable[[str], str], sleep: Callable[[float], None]) -> str:
-    """osxexperts.net のページを取得する。一時的な失敗だけ待って取得し直す。
+def _retrying(call: Callable[[], Any], sleep: Callable[[float], None]) -> Any:
+    """`call()` を実行する。一時的な失敗だけ、待って取得し直す。
 
-    手元でページ取得が HTTP 503 になったことがある（状態コードで確かめたのは 1 回。
-    #412 のタスクメモ「C9」）。直後の取得はキャッシュ（Varnish）から 200 だったので、
-    キャッシュが切れて配布元へ取りに行ったときの一時的な失敗とみられる。週次の実行は
-    ランナーからの初回アクセスで、この条件に当たりやすいと考え、`_PAGE_RETRY_WAITS`
-    の秒数だけ待って取得し直す。404 などの
-    恒久的な失敗と、待ち尽くした最後の失敗はそのまま送出する。
+    `_PAGE_RETRY_WAITS` の秒数だけ待って、最大 3 回まで取得する。404 などの恒久的な
+    失敗と、待ち尽くした最後の失敗はそのまま送出する。
     """
     for wait in (*_PAGE_RETRY_WAITS, None):
         try:
-            return fetch(_OSXEXPERTS_URL)
+            return call()
         except Exception as e:
             if wait is None or not _is_transient(e):
                 raise
@@ -1055,87 +1014,201 @@ def _fetch_page(fetch: Callable[[str], str], sleep: Callable[[float], None]) -> 
     raise AssertionError("unreachable")
 
 
-def check_ffmpeg_mac_arm64(
-    arm_pin: dict,
-    fetch_text: Callable[[str], str] | None = None,
-    url_ok: Callable[[str], str] | None = None,
-    sleep: Callable[[float], None] | None = None,
-) -> list[str]:
-    """arm64 のピンを osxexperts.net のページと比べ、警告の文字列のリストを返す。
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """リダイレクトを追わない（`redirect_request` が `None` を返す）。"""
 
-    警告は `_ALERT_STALE`（古い）か `_ALERT_UNCHECKED`（検査できなかった）で始まる
-    1 行の文字列。例外は外へ出さず、型名だけを入れた「検査できなかった」警告に変える
-    （黙って通さない）。ピンは書き換えない。
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _http_location(url: str) -> tuple[int, str | None]:
+    """リダイレクトを追わずに GET し、`(状態, Location)` を返す。
+
+    3xx は `(状態, Location)`、2xx は `(状態, None)`。それ以外の `HTTPError`
+    （4xx / 5xx）は送出する。この関数の中の opener だけがリダイレクトを追わない
+    （`install_opener` は使わない。zip の取得までリダイレクトを追わなくなる）。
     """
-    fetch = fetch_text or _http_text
-    check_url = url_ok or _url_ok
+    opener = urllib.request.build_opener(_NoRedirect)
+    req = urllib.request.Request(url, headers=_UA)
     try:
+        with opener.open(req, timeout=60) as resp:
+            return int(resp.status), None
+    except urllib.error.HTTPError as e:
         try:
-            html = _fetch_page(fetch, sleep or time.sleep)
-        except Exception as e:
-            # HTTPError は状態コードを入れる（429 / 403 / 503 の切り分け用。#412 の C9）
-            detail = (
-                f"HTTP {e.code}"
-                if isinstance(e, urllib.error.HTTPError)
-                else type(e).__name__
-            )
-            return [
-                f"{_ALERT_UNCHECKED}: {_OSXEXPERTS_URL} を取得できない"
-                f"（{detail}）。{_RERUN_HINT}"
-            ]
+            if 300 <= e.code < 400:
+                return e.code, e.headers.get("Location")
+            raise
+        finally:
+            e.close()
+
+
+def _fetch_verified(url: str, dest: str, expected: str, label: str) -> None:
+    """配布元から zip を取得し、sha256 を照合する（取り直しはビルドと同じ）。"""
+    db._download_verified(url, dest, expected, label)
+
+
+def _version_tuple(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def _mr_read_latest(tool: str, sleep: Callable[[float], None]) -> tuple[int, str]:
+    """ツールの最新のリリースビルドの `(ID, 版)` を、Location から読む。"""
+    url = _MR_LATEST.format(tool=tool)
+    status, location = _retrying(lambda: _http_location(url), sleep)
+    if status != 307:
+        raise _ArmError(f"{tool}: 最新のビルドの応答が想定と違う（状態 {status}）")
+    if not location:
+        raise _ArmError(
+            f"{tool}: 最新のビルドの応答に Location が無い（状態 {status}）"
+        )
+    m = _MR_LOCATION_RE.fullmatch(location)
+    if m is None:
+        raise _ArmError(
+            f"{tool}: 最新のビルドの Location が想定の形に合わない（状態 {status}）"
+        )
+    if m.group(3) != tool:
+        raise _ArmError(
+            f"{tool}: 最新のビルドの Location のツール名が問い合わせと違う"
+            f"（状態 {status}）"
+        )
+    return int(m.group(1)), m.group(2)
+
+
+def _mr_latest(sleep: Callable[[float], None]) -> tuple[int, str]:
+    """ffmpeg と ffprobe の最新のビルドの `(ID, 版)`。そろわなければ 1 回読み直す。"""
+    for _attempt in range(2):
+        found = {tool: _mr_read_latest(tool, sleep) for tool in _ARM64_TOOLS}
+        if len(set(found.values())) == 1:
+            return found["ffmpeg"]
+    raise _ArmError("ffmpeg と ffprobe の最新のビルドが、読み直してもそろわない")
+
+
+def _mr_pin_build(arm_pin: dict) -> tuple[int, str]:
+    """ピンの `upstream_url` から `(ID, 版)` を読む（2 つのツールでそろうこと）。"""
+    found = set()
+    for tool in _ARM64_TOOLS:
         try:
-            page = _parse_osxexperts_arm64(html)
-        except ArmPageError:
-            return [
-                f"{_ALERT_UNCHECKED}: ページから Apple Silicon 版の"
-                f"リンクと文言を読めない"
-                f"（ページの構造の変化、またはブロック。応答 {len(html)} 文字・sha256 "
-                f"{hashlib.sha256(html.encode('utf-8')).hexdigest()}）"
-            ]
-        alerts = []
-        pin_version = arm_pin["version"]
-        page_versions = {tool: page[tool][0] for tool in _ARM64_TOOLS}
-        if not _same_version(page_versions["ffmpeg"], page_versions["ffprobe"]):
-            alerts.append(
-                f"{_ALERT_STALE}: ページ上で ffmpeg（{page_versions['ffmpeg']}）と "
-                f"ffprobe（{page_versions['ffprobe']}）の版が違う"
-                f"（ピンの version は 1 つなので、両方の公開値を確認して更新する）"
+            url = str(arm_pin[tool]["upstream_url"])
+        except KeyError, TypeError:
+            raise _ArmError(f"ピンの {tool} に upstream_url が無い") from None
+        m = _MR_LOCATION_RE.fullmatch(url)
+        if m is None or not url.startswith(_MR_HOST + "/") or m.group(3) != tool:
+            raise _ArmError(
+                f"ピンの {tool} の upstream_url が martin-riedl.de の版ごとの URL"
+                "の形ではない"
             )
-        lowered = html.lower()
-        for tool in _ARM64_TOOLS:
-            page_version, page_url = page[tool]
-            # ミラー後の `url` はこのリポジトリのアセットなので、配布元の URL は
-            # `upstream_url` で比べる（#419）
-            pin_url = arm_pin[tool].get("upstream_url") or arm_pin[tool]["url"]
-            pin_sha = str(arm_pin[tool]["sha256"]).lower()
-            if not _same_version(page_version, pin_version):
-                alerts.append(
-                    f"{_ALERT_STALE}: {tool}"
-                    f"（ページ {page_version} / ピン {pin_version}）"
-                )
-            elif page_url != pin_url:
-                alerts.append(
-                    f"{_ALERT_STALE}: {tool} の URL がページと違う"
-                    f"（ページ {page_version} {page_url} / ピン {pin_version}）"
-                )
-            if not re.fullmatch(r"[0-9a-f]{64}", pin_sha) or pin_sha not in lowered:
-                alerts.append(
-                    f"{_ALERT_STALE}: {tool} のピンの sha256 がページに無い"
-                    f"（同じファイル名のまま配布物が差し替わった可能性）"
-                )
-            status = check_url(pin_url)
-            if status == "gone":
-                alerts.append(
-                    f"{_ALERT_STALE}: {tool} のピンの URL が取得できない（404 など）"
-                )
-            elif status != "ok":
-                alerts.append(
-                    f"{_ALERT_UNCHECKED}: {tool} のピンの URL を確かめられない"
-                    f"（タイムアウト・5xx など）。{_RERUN_HINT}"
-                )
-        return alerts
+        found.add((int(m.group(1)), m.group(2)))
+    if len(found) != 1:
+        raise _ArmError("ピンの ffmpeg と ffprobe の ID と版がそろっていない")
+    return found.pop()
+
+
+def _mr_sha256(base: str, tool: str, sleep: Callable[[float], None]) -> str:
+    """版ごとの URL の隣の `<zip>.sha256` から sha256（小文字）を読む。"""
+    text = _retrying(lambda: _http_text(base + ".sha256"), sleep)
+    m = re.fullmatch(r"([0-9a-fA-F]{64})\s+(\S+)", str(text).strip())
+    if m is None or m.group(2) != f"{tool}.zip":
+        raise _ArmError(
+            f"{tool}: .sha256 の中身が想定の形（<64 桁の hex>  {tool}.zip）ではない"
+        )
+    return m.group(1).lower()
+
+
+def _follow_arm64(
+    arm_pin: dict, mirror: Any, workdir: str, sleep: Callable[[float], None]
+) -> tuple[dict, str]:
+    pin_id, pin_version = _mr_pin_build(arm_pin)
+    latest_id, version = _mr_latest(sleep)
+    if (latest_id, version) == (pin_id, pin_version):
+        return arm_pin, (
+            f"ffmpeg-mac arm64: {version}（{pin_id}_{version}。"
+            "変更なし・martin-riedl.de）"
+        )
+    if latest_id < pin_id:
+        raise _ArmError(
+            f"巻き戻し: 最新のビルドの ID（{latest_id}）がピンの ID（{pin_id}）より"
+            "小さい（配布元の誤りか差し替えの疑い）"
+        )
+    if latest_id == pin_id:
+        raise _ArmError(
+            f"ID（{latest_id}）が同じで版が違う（ピン {pin_version} / 最新 {version}）"
+        )
+    if _version_tuple(version) < _version_tuple(pin_version):
+        raise _ArmError(
+            f"最新のビルドの版（{version}）がピンの版（{pin_version}）より下がる"
+        )
+
+    bases = {
+        tool: f"{_MR_HOST}/download/macos/arm64/{latest_id}_{version}/{tool}.zip"
+        for tool in _ARM64_TOOLS
+    }
+    shas = {tool: _mr_sha256(bases[tool], tool, sleep) for tool in _ARM64_TOOLS}
+    zip_dir = os.path.join(workdir, "mac-arm64")
+    os.makedirs(zip_dir, exist_ok=True)
+    files = []
+    for tool in _ARM64_TOOLS:
+        path = os.path.join(zip_dir, f"{tool}.zip")
+        try:
+            _fetch_verified(bases[tool], path, shas[tool], f"ffmpeg-mac arm64 {tool}")
+        except RuntimeError:
+            raise _ArmError(
+                f"{tool}: zip の sha256 が配布元の .sha256 と合わない、または取得に失敗"
+            ) from None
+        files.append((path, shas[tool]))
+    try:
+        urls = _ensure_mirrored(
+            mirror,
+            "mac-arm64",
+            version,
+            files,
+            {f"{tool}.zip": bases[tool] for tool in _ARM64_TOOLS},
+        )
+    except RuntimeError:
+        raise _ArmMirrorError("ミラーの作成・照合に失敗") from None
+    new = {**arm_pin, "version": version}
+    for tool in _ARM64_TOOLS:
+        new[tool] = {
+            **arm_pin[tool],
+            "url": urls[f"{tool}.zip"],
+            "upstream_url": bases[tool],
+            "sha256": shas[tool],
+        }
+    tag = _tag_of_url(new["ffmpeg"]["url"])
+    return new, (
+        f"ffmpeg-mac arm64: {pin_version}（{pin_id}_{pin_version}）→ "
+        f"{version}（{latest_id}_{version}）"
+        f"（martin-riedl.de の .sha256 と照合・{tag}）"
+    )
+
+
+def refresh_ffmpeg_mac_arm64(
+    arm_pin: dict,
+    mirror: Any,
+    workdir: str,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[dict, str, list[str]]:
+    """macOS arm64 のピンを martin-riedl.de の最新のリリースビルドへ追う。
+
+    `(新しいピン, 状況の 1 行, 警告のリスト)` を返す。ピンは新しい dict で、もとは
+    書き換えない。失敗は例外にせず、arm64 だけ見送って（ピンはそのまま）警告にする。
+    """
+    try:
+        new, status = _follow_arm64(arm_pin, mirror, workdir, sleep)
     except Exception as e:
-        return [f"{_ALERT_UNCHECKED}: 検査中に想定外の例外（{type(e).__name__}）"]
+        hint = _RERUN_HINT
+        if isinstance(e, urllib.error.HTTPError):
+            reason = f"HTTP {e.code}"
+        elif isinstance(e, _ArmError):
+            reason = str(e)
+            if isinstance(e, _ArmMirrorError):
+                hint = f"{_RERUN_HINT}。{_MIRROR_HINT}"
+        else:
+            reason = f"想定外の例外（{type(e).__name__}）"
+        alert = f"{_ALERT_ARM64}: {reason}。{hint}"
+        return arm_pin, "ffmpeg-mac arm64: 見送り（警告を参照）", [alert]
+    print(f"[arm64] {status}")
+    return new, status, []
 
 
 def _write_alerts(path: str, alerts: list[str]) -> None:
@@ -1283,22 +1356,44 @@ def run(
     mirror_only: bool = False,
     force_btbn: bool = False,
 ) -> tuple[dict, list[str], list[str], list[str]]:
-    """検査 → 警告の書き出し → 再ピン → ミラーされていないピンのミラー、の順に行う。
+    """arm64 の追従 → ミラーの点検 → 警告の書き出し → 再ピン → ミラー、の順に行う。
 
-    arm64 の検査とミラーの点検を再ピンより先に行い、警告を先に書き出すので、他の
-    配布元の障害で `refresh_pins()` が例外になった週でも警告は残る（#412・#419）。
-    `mirror_only`（手元の実行）では arm64 のページを見ず、壊れたミラーも置き直す。
+    arm64 の追従（`refresh_ffmpeg_mac_arm64`）とミラーの点検を再ピンより先に行い、
+    警告を先に書き出すので、他の配布元の障害で `refresh_pins()` が例外になった週でも
+    警告は残る（#412・#419・#430）。arm64 を取り込んだときは、arm64 だけ差し替えた
+    pins の写しを `refresh_pins()` に渡す（もとの `pins` は書き換えない）。点検は
+    もとの `pins` で行う。`mirror_only`（手元の実行）では arm64 を追わず、壊れた
+    ミラーも置き直す。
     """
-    alerts = [] if mirror_only else check_ffmpeg_mac_arm64(pins["ffmpeg-mac"]["arm64"])
+    arm_status: str | None = None
+    arm_changed = False
+    alerts: list[str] = []
+    pins_in = pins
+    if not mirror_only:
+        arm_pin = pins["ffmpeg-mac"]["arm64"]
+        new_arm, arm_status, arm_alerts = refresh_ffmpeg_mac_arm64(
+            arm_pin, mirror, workdir
+        )
+        alerts += arm_alerts
+        if new_arm != arm_pin:
+            arm_changed = True
+            pins_in = {
+                **pins,
+                "ffmpeg-mac": {**pins["ffmpeg-mac"], "arm64": new_arm},
+            }
     alerts += check_mirrors(pins, mirror)
     if alerts_out:
         _write_alerts(alerts_out, alerts)
     new_pins, changes, statuses = refresh_pins(
-        pins, mirror, workdir, force_btbn=force_btbn, mirror_only=mirror_only
+        pins_in, mirror, workdir, force_btbn=force_btbn, mirror_only=mirror_only
     )
     new_pins, mirrored = mirror_unmirrored(
         new_pins, mirror, workdir, repair=mirror_only
     )
+    if arm_status is not None:
+        statuses = [arm_status, *statuses]
+        if arm_changed:
+            changes = [arm_status, *changes]
     return new_pins, changes + mirrored, statuses + mirrored, alerts
 
 
@@ -1309,17 +1404,17 @@ def _build_summary(
     if alerts:
         lines.append("> [!CAUTION]")
         lines.append(
-            "> **同梱バイナリのピン（macOS arm64 のピンの古さ、またはミラーの"
-            "アセット）に問題があります**。このワークフローは失敗として終わります。"
+            "> **同梱バイナリのピン（macOS arm64 の追従、またはミラーのアセット）に"
+            "問題があります**。このワークフローは失敗として終わります。"
         )
         lines.append(">")
         lines += [f"> - {a}" for a in alerts]
         lines.append(">")
         lines.append(
-            "> - arm64: osxexperts.net のページで公開値（URL・展開後バイナリの "
-            "sha256）を確認して `bin/pins.json` の `ffmpeg-mac.arm64` を手で更新し、"
-            "手元で `--mirror-only` を実行してミラーまで済ませること"
-            "（docs/build.md「macOS arm64 のピンの古さの検知」）。"
+            "> - arm64: 配布元（https://ffmpeg.martin-riedl.de/）の状況を確かめ、"
+            "必要なら docs/build.md「同梱バイナリのミラー」の「人手の更新」で "
+            "`bin/pins.json` の `ffmpeg-mac.arm64` を更新すること"
+            "（docs/build.md「macOS arm64 の自動追従と署名の確認」）。"
         )
         lines.append(
             "> - ミラー: 手元で `uv run python scripts/refresh_pins.py --mirror-only` "
@@ -1340,7 +1435,9 @@ def _build_summary(
     lines += ["", "</details>", ""]
     lines.append(
         "検証根拠は docs/research/binary-supply-chain.md §5 を参照。"
-        "evermeet / osxexperts は TOFU のため、別経路での再確認を推奨します。"
+        "evermeet（x86_64）は TOFU のため、別経路での再確認を推奨します。"
+        "martin-riedl.de（arm64）は配布元の .sha256 と照合し、"
+        "署名は PR の check-mac-ffmpeg で確かめます。"
     )
     return "\n".join(lines) + "\n"
 
@@ -1351,7 +1448,7 @@ def main() -> int:
     parser.add_argument(
         "--alerts-out",
         help=(
-            "macOS arm64 のピンとミラーの点検の警告（1 行 1 件）の出力先パス。"
+            "macOS arm64 の追従とミラーの点検の警告（1 行 1 件）の出力先パス。"
             "警告が無くても空ファイルを作る"
         ),
     )
