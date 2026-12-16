@@ -2463,6 +2463,34 @@ def test_arm64_takes_real_martin_riedl_responses(monkeypatch, tmp_path):
         assert refresh_pins._is_mirror_url(new[tool]["url"])
 
 
+def test_real_pins_json_arm64_matches_martin_riedl_fixtures(monkeypatch, tmp_path):
+    """実物の `bin/pins.json` の arm64 が、配布元の実物の応答の保存物と一致する。
+
+    リダイレクトの Location が指すビルドとピンの `upstream_url`、`.sha256` の値と
+    ピンの `sha256` を突き合わせ、実物のピンでは追従が「変更なし」になって
+    何も取得しないことを確かめる（2026-12-16 に保存した応答。#430）。
+    """
+    arm = refresh_pins.db._load_pins()["ffmpeg-mac"]["arm64"]
+    assert arm["verify"] == "zip"
+    assert arm["team_id"] == "KU3N25YGLU"
+    for tool in _TOOLS:
+        status, location = _read_redirect_fixture(tool)
+        assert status == 307
+        assert arm[tool]["upstream_url"] == refresh_pins._MR_HOST + location
+        hexdigest, name = _read_sha_fixture(tool).split()
+        assert name == f"{tool}.zip"
+        assert arm[tool]["sha256"] == hexdigest
+        assert refresh_pins._is_mirror_url(arm[tool]["url"])
+    w = _MrWorld(monkeypatch, latest=None)
+    for tool in _TOOLS:
+        w.answers[_latest_url(tool)] = [_read_redirect_fixture(tool)]
+    new, status_line, alerts = w.run(arm, tmp_path)
+    assert alerts == []
+    assert new == arm
+    assert w.fetch_calls == []
+    assert "変更なし" in status_line
+
+
 # `_http_location` 自体（ローカルの http.server で urllib の経路ごと通す。A18）
 
 
