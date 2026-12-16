@@ -80,7 +80,7 @@ python scripts/download_binaries.py --update
 
 ピン留めの目的は更新の停止ではなく、**更新を「毎ビルド可変取得」から「レビュー可能な PR 差分」へ移す**ことにある。更新は `bin/pins.json` の差分を含む PR として行い、レビュアはバージョンと sha256 の変化を確認して承認する。
 
-- **更新時の信頼の確立**: 新しい sha256 は取得物から計算してそのまま採用しない。上流の署名・公開チェックサム（Deno `.sha256sum`）と照合する。BtbN（win / linux）は不変 `autobuild-*` タグのアセットを取得して sha256 を算出する（タグの不変性が参照の固定を担保）。チェックサム非公開の項目（evermeet）は GPG `.sig` 検証や別経路での再取得一致で TOFU を補完する。macOS arm64（ffmpeg.martin-riedl.de）は配布元が zip ごとに公開する `<zip>.sha256` と照合して登録し（`verify: zip`）、加えてビルドのたびに Apple の Developer ID の署名と Team ID を確かめる。版ごとの URL が残り sha256 も機械で読めるので、週次で自動に追う（後述「[macOS arm64 の自動追従と署名の確認](#macos-arm64-の自動追従と署名の確認)」。#430。以前の osxexperts.net は 2026-12 に止まった）。
+- **更新時の信頼の確立**: 新しい sha256 は取得物から計算してそのまま採用しない。上流の署名・公開チェックサム（Deno `.sha256sum`）と照合する。BtbN（win / linux）は不変 `autobuild-*` タグのアセットを取得して sha256 を算出する（タグの不変性が参照の固定を担保）。チェックサム非公開の項目（evermeet）は GPG `.sig` 検証や別経路での再取得一致で TOFU を補完する。macOS arm64（ffmpeg.martin-riedl.de）は配布元が zip ごとに公開する `<zip>.sha256` と照合して登録し（`verify: zip`）、加えて `pins.json` を変える PR と macOS arm64 のリリースのビルドで、Apple の Developer ID の署名と Team ID を確かめる。版ごとの URL が残り sha256 も機械で読めるので、週次で自動に追う（後述「[macOS arm64 の自動追従と署名の確認](#macos-arm64-の自動追従と署名の確認)」。#430。以前の osxexperts.net は 2026-12 に止まった）。
 - **自動追従（週次）**: `.github/workflows/update-binaries.yml` が毎週 `scripts/refresh_pins.py` を実行し、上流最新を解決・検証して `bin/pins.json` を更新する PR を自動起票する（差分が無ければ PR は作らない）。検証根拠（旧→新・上流チェックサム照合結果）は PR 本文に出力されるため、レビュアは差分の確認だけで承認できる。
 - **手動での差し替え手順**: ①`scripts/refresh_pins.py` を実行（または手動で上流バージョン URL を確認）→ ②上流チェックサム／署名で真正性を確認 → ③`bin/pins.json` の `version` / `upstream_url`（配布元の URL）/ `sha256` を更新し、`url` も配布元の URL にしておく → ③の続き: 手元で `uv run python scripts/refresh_pins.py --mirror-only` を実行してミラーし、`url` をミラーに書き換える（前述「同梱バイナリのミラー」の「人手の更新」）→ ④ミラー済みの状態で PR を出してレビュー。重大 CVE 時は週次を待たず手動で実施する。
 - **ffmpeg-win / ffmpeg-linux の不変ピン（ドリフト対策）**: BtbN の `latest` はローリングタグで、同一バージョン（例 `n8.1`）でも上流が再ビルドするたびに同名アセットの中身＝ sha256 が変わる。これを `pins.json` に固定するとリリース CI が sha256 不一致で失敗するため、**日付固定の不変 `autobuild-YYYY-MM-DD-HH-MM` タグ配下のアセット URL にピンする**。`refresh_pins.py` は `releases/latest` ではなく最新の `autobuild-*` リリースを解決し（`_select_latest_autobuild`）、その中の最新ブランチの gpl アセット（win: `ffmpeg-nX.Y.Z-<N>-g<hash>-win64-gpl-X.Y.zip`、linux: 同形式の `linux64-gpl` / `linuxarm64-gpl` tar.xz）を選んで不変 URL を書き込む（`_select_btbn_versioned_asset`）。**win と linux はリリース一覧の取得・タグ解決を `refresh_pins()` で 1 回だけ行い、解決済みリリースを両 refresher へ引数で渡すことで、同一実行内で必ず同一タグ・同一バージョンへ揃える**。linux の amd64 / arm64 もバージョントークンの一致を検証し、不一致・アセット欠落時は例外で中断する（fail-closed。その週の週次 refresh は PR 不作成で止まる）。新バージョン追従時もこの仕組みで自動的に新しい不変タグへ再ピンされる。johnvansickle.com（旧・Linux 取得元）は GitHub ランナーからの取得ブロックと上流更新停止のため #272 で廃止した。
@@ -98,7 +98,7 @@ ffmpeg / ffprobe（`ffmpeg-win`・`ffmpeg-linux`・`ffmpeg-mac.x86_64`・`ffmpeg
 - **復旧の手順**: ミラーが消えた・壊れたと知らせを受けたら、手元で `--mirror-only` を実行する（ミラーが無い・壊れているピンもミラーし直す）。どのコンポーネントも、`upstream_url` から取り直して台帳の sha256 で照合してから（`verify: binary` のピンは展開後のバイナリ）置き直す。アセットはあるが `digest` が合わない・`state` が uploaded でないときは（`verify: binary` のピンは台帳が展開後の値なので `digest` では検出せず、`state` とアセットの有無だけで判断する）、`--mirror-only` のときだけ**そのアセット 1 つを消して置き直す**（Release とタグは残す。`--clobber` は使わない。2026-12-02 ユーザー確認）。週次の実行では直さずに失敗する（無いアセットを置き足すことだけはする）。BtbN の Release ごと消えていて作り直すときは、本文に書く commit を autobuild タグから引き、引けなければ作らずに止まる（一時的な失敗なら実行し直す）。BtbN で `upstream_url` が既に消えていれば、`--force-btbn` で最新の autobuild から取り直す（版が変わりうるので、その差分を PR でレビューする）。BtbN の取り直しでは、取得の前に win・linux（amd64・arm64）の版が揃っていることを確かめ、揃わなければ何も置かずに止まる
 - **人手の更新**（重大な CVE で同じ版の BtbN を取り直すとき・arm64 の自動追従が配布元の障害で止まっているとき）: `pins.json` を編集したら（arm64 は `version`・`upstream_url`・`sha256`。sha256 は配布元の `<zip>.sha256` で確かめる）、手元で `--mirror-only`（BtbN は `--force-btbn`）を実行してミラーまで済ませてから PR を出す。`url` が配布元のままの PR は、実物の `pins.json` を読むテストで落ちる
 - **古いアセット**: コンポーネントごとに、公開日時（`published_at`）の新しい順に**直近 3 版**のミラーを残し、それより古いミラーの Release とタグを消す（`_MIRROR_KEEP`）。書き換え後の `pins.json` と、`gh api` で読む main の `pins.json` が指すタグは、数にかかわらず消さない。消すのは main での週次の実行だけ（`--mirror-only` と他のブランチでは消さない）。タグ名がコンポーネントと版の形に完全に一致し、prerelease で下書きでないものだけを対象にする。一覧の取得に失敗したら止め、削除の失敗は警告にとどめる。アプリの `v*` の時点のピンは守らないので、数版より前のアプリのコミットはビルドし直せない
-- **失敗の扱い**: ミラーの作成・照合に失敗したら、その週のピン更新は失敗で止める（`pins.json` は書かない）。ミラーした版は消えないので、止まってもビルドは壊れない。evermeet の info API の制限などでも、deno と BtbN の更新まで止まる（arm64 の追従の失敗が他の更新を止めないのとは扱いが違う。後述）
+- **失敗の扱い**: ミラーの作成・照合に失敗したら、その週のピン更新は失敗で止める（`pins.json` は書かない。arm64 の追従の中のミラーの失敗は例外で、arm64 だけ見送る。後述）。ミラーした版は消えないので、止まってもビルドは壊れない。evermeet の info API の制限などでも、deno と BtbN の更新まで止まる（arm64 の追従の失敗が他の更新を止めないのとは扱いが違う。後述）
 - **ミラーが取れないとき**: ビルドは配布元へ取りに行かずに失敗する（取りに行くと、配布元の制限の問題が戻るため）。上の復旧の手順で直す
 - **トークン**: ワークフローでは `github.token`（`contents: write`）を Refresh pins に `GH_TOKEN` で渡し、アセットを置き、古いものを消し、BtbN の API の呼び出しにも使う
 
@@ -165,7 +165,7 @@ OS 非依存の成果物として、ブラウザ拡張の zip を Linux ラン�
 - macOS は arm64 / x86_64 の 2 アーキを別ランナーでビルドする。`PyInstaller` は `target_arch=None`（ランナーのネイティブ arch）でビルドし、deno・ffmpeg・ffprobe はダウンロード時に `platform.machine()` で arch を解決するため、ランナーごとに対応 arch のバイナリが同梱される。zip 名は matrix の `macos_arch` で出し分ける。
   - Intel ランナーは `macos-13` 退役後の標準 Intel イメージ `macos-15-intel` を使用する。
   - ffmpeg/ffprobe は arm64 = ffmpeg.martin-riedl.de（Apple Silicon ネイティブ。#430 までは osxexperts.net）、x86_64 = evermeet.cx を配布元とし、ビルドはこのリポジトリの Release のミラーから取得する（`bin/pins.json` の `ffmpeg-mac.<arch>`。前述「同梱バイナリのミラー」）。両 arch ともネイティブで動作し、arm64 成果物の Rosetta 依存は解消済み。
-  - macOS arm64 のビルドでは、取得の直後・PyInstaller の前に `scripts/check_mac_ffmpeg.py` で ffmpeg / ffprobe の署名（`codesign --verify --strict` と Team ID）と、アプリが使う変換のスモークを行い、どれかが失敗したらビルドを止める（後述「[macOS arm64 の自動追従と署名の確認](#macos-arm64-の自動追従と署名の確認)」。PyInstaller が署名を付け直すので、この位置でしか配布元の署名を確かめられない）。x86_64 では行わない。
+  - macOS arm64 のビルドでは、取得の直後・PyInstaller の前に `scripts/check_mac_ffmpeg.py` で ffmpeg / ffprobe の署名（Apple の鎖と Team ID を縛る要件式での `codesign --verify --strict`）・arch と最低の macOS・アプリが使う変換のスモークを行い、どれかが失敗したらビルドを止める（後述「[macOS arm64 の自動追従と署名の確認](#macos-arm64-の自動追従と署名の確認)」。PyInstaller が署名を付け直すので、この位置でしか配布元の署名を確かめられない）。x86_64 では行わない。
 - `ubuntu-22.04` を採用するのは glibc 互換性のため（新しい glibc でビルドした AppImage は古い環境で起動しない）。
 - ビルド前に `scripts/download_binaries.py --yes` を実行して GPL 同意プロンプトを自動承認する（spec 内の再呼び出しは既存ファイルありでスキップ）。
 - Linux ランナーでは `binutils`（objdump）・`file`（appimagetool）を apt で導入する。
@@ -217,55 +217,101 @@ gh attestation verify <ダウンロードしたファイル> --repo f8924919/yt-
 
 ### macOS arm64 の自動追従と署名の確認
 
-macOS arm64 の ffmpeg / ffprobe（`ffmpeg-mac.arm64`）は ffmpeg.martin-riedl.de のリリースビルドを使い、週次の実行で自動に追う。あわせて、macOS arm64 のリリースのビルドで配布元の署名を確かめる（#430）。以前の入手元 osxexperts.net は、2026-11 末に zip が 404 / 503 を返し始め、12/5 ごろに名前解決できなくなった。入手元を選んだ根拠（sha256 の出どころ・Team ID・最低の macOS・構成）は [research/binary-supply-chain.md](research/binary-supply-chain.md) §5。
+macOS arm64 の ffmpeg / ffprobe（`ffmpeg-mac.arm64`）は ffmpeg.martin-riedl.de のリリースビルドを使い、週次の実行で自動に追う。署名は、`pins.json` を変える PR と macOS arm64 のリリースのビルドで確かめる（#430）。
 
-**最新のビルドの知り方**:
-- ツールごとに `GET https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/<tool>.zip` をリダイレクトを追わずに送り、`Location` を読む。リダイレクトを追うと、行き先の版ごとの URL が分からないため。HEAD は `404` を返すことがあったので使わない。
-- 応答は `307` で、`Location` は `/download/macos/arm64/<ID>_<版>/<tool>.zip` の相対パスであることを求める。同じホストの絶対 URL も認める。`<ID>` は数字（ビルドの作成時刻の Unix 秒）。
-- ffmpeg と ffprobe の `<ID>_<版>` がそろわなければ取り込まない。
-- 一時的な失敗（5xx・429・接続失敗・タイムアウト）のときだけ、待って取得し直す（`_PAGE_RETRY_WAITS`）。
+以前の入手元 osxexperts.net は、2026-11 末に zip が 404 / 503 を返し始め、12/5 ごろに名前解決できなくなった。入手元を選んだ根拠（sha256 の出どころ・Team ID・最低の macOS・構成）は [research/binary-supply-chain.md](research/binary-supply-chain.md) §5 に書いた。
 
-**取り込む条件**:
-- 最新のビルドの URL がピンの `upstream_url` と同じなら何もしない。何も取得しない。
-- 違っていて、`<ID>` がピンの `upstream_url` の `<ID>` より大きければ取り込む。版が同じで ID だけ違う作り直しも取り込む（ビルド単位で追う。ユーザー確認）。
-- 取り込みの手順:
-  1. ツールごとに `<zip>.sha256` を取得する。中身は `<64 桁の hex>  <tool>.zip` の 1 行で、ファイル名がツールと合わなければ失敗にする。
-  2. zip を取得する（`download_binaries._download_retrying`）。
-  3. 計算した sha256 が `<zip>.sha256` と合うことを確かめる。
-  4. ミラーに置く（`_ensure_mirrored`、コンポーネント `mac-arm64`）。
-  5. arm64 のエントリの `version`・各ツールの `url`・`upstream_url`・`sha256` を書き換える。`verify`・`team_id`・`source` はそのまま。
-- `<ID>` がピンより小さい（巻き戻し）ときは取り込まず、警告にする。配布元の誤りか差し替えの疑いがあるため。
-- `--mirror-only` では追わない（x86_64 と同じ。ミラーされていないピンのミラーだけを行う）。
+#### 最新のビルドの知り方
 
-**失敗の扱いと知らせ方**:
-- 取得・照合に失敗したとき、リダイレクトの形が違うとき、ffmpeg と ffprobe がそろわないとき、巻き戻しのときは、arm64 だけ取り込みを見送る。
-- そのとき `arm64 のピンを更新できなかった: <理由>` の警告を出す。警告文には、絞った値（URL・ID・版・sha256・HTTP の状態・例外の型名）と固定の文言だけを入れる。
+- ツールごとに `GET https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/<tool>.zip` を送り、リダイレクトは追わずに `Location` を読む。
+  - リダイレクトを追うと、行き先の版ごとの URL が分からない。
+  - urllib では、`redirect_request` が `None` を返すハンドラを `build_opener` に渡した opener を、この取得だけに使う。`install_opener` は使わない（zip の取得までリダイレクトを追わなくなる）。
+  - HEAD は 404 を返すことがあったので使わない。
+- 応答は `307` で、`Location` が `^(https://ffmpeg\.martin-riedl\.de)?/download/macos/arm64/(\d+)_(<版>)/(ffmpeg|ffprobe)\.zip$` に完全に一致することを求める。
+  - 実物は相対パスで返る。
+  - ツール名は問い合わせたものと同じでなければならない。
+  - 版は `_MAC_VERSION_RE` に合わなければならない。
+  - `<ID>` は数字（ビルドの作成時刻の Unix 秒）で、整数として比べる。
+- ffmpeg と ffprobe の `<ID>_<版>` がそろわなければ、公開と重なった可能性があるので 1 回だけ読み直す。それでもそろわなければ取り込まない。
+- 一時的な失敗（5xx・429・接続失敗・タイムアウト）のときだけ、待って取得し直す（`_PAGE_RETRY_WAITS`。`307` は失敗として扱わない）。
+
+#### 取り込む条件
+
+- ピンの ffmpeg・ffprobe の `upstream_url` は、版ごとの URL の形で、同じ `<ID>` でなければならない。違えば比べられないので、取り込まずに警告にする。
+- 最新のビルドの URL がピンの `upstream_url` と同じなら何もしない（何も取得しない）。
+- 違っていて、`<ID>` がピンの `<ID>` より大きく、版がピンより下がっていなければ、次の手順で取り込む。版が同じで ID だけ違う作り直しも取り込む（ビルド単位で追う。ユーザー確認）。
+  1. ツールごとに、`Location` から作った版ごとの URL の隣の `<zip>.sha256` を取得する。`/redirect/latest/...` の隣では、公開と重なると食い違うので使わない。
+     - リダイレクトと同じく、一時的な失敗だけ取り直す。
+     - 中身は `<64 桁の hex>  <tool>.zip` の 1 行で、ファイル名がツールと合わなければ失敗にする。
+  2. zip を `download_binaries._download_verified` で取得し、`<zip>.sha256` と照合する。転送中の破損は取り直しで救い、取り尽くしたら失敗にする。
+  3. ミラーに置く（`_ensure_mirrored`、コンポーネント `mac-arm64`）。
+  4. arm64 のエントリを**新しい dict として**作り直す。書き換えるのは `version`・各ツールの `url`・`upstream_url`・`sha256` で、`verify`・`team_id`・`source` はそのまま。
+- `<ID>` がピンより小さい（巻き戻し）とき、または版がピンより下がるときは、取り込まずに警告にする。配布元の誤りか差し替えの疑いがあるため。
+- `--mirror-only` では追わない。x86_64 と同じく、ミラーされていないピンのミラーだけを行う。
+
+#### 失敗の扱いと知らせ方
+
+**arm64 だけ見送るとき**: arm64 の追従の中の失敗は、どれも arm64 だけ見送って、`arm64 のピンを更新できなかった: <理由>` の警告にする。
+- 対象は、取得・照合の失敗、形の違い、ffmpeg と ffprobe がそろわないこと、巻き戻し、ミラーの作成・照合の失敗、想定外の例外のすべて。
+- ミラーの失敗は、#419 の「ミラーの失敗はその週を止める」の例外になる。arm64 の失敗は他のピンを止めないため。ミラーの失敗の警告には `_MIRROR_HINT` を付ける。
+- 警告文には、絞った値（URL・ID・版・sha256・HTTP の状態・例外の型名）と固定の文言だけを入れる。
 - 他のピン（deno / win / linux / x86_64）の更新と PR の作成は止めない（ユーザー確認）。
-- arm64 の追従は `run()` で他のピンの再ピン（`refresh_pins()`）より先に行い、警告を `--alerts-out` のファイルへ先に書き出す。他の配布元の失敗で `refresh_pins()` が例外になった週も、arm64 の警告は残る。その週は #419 の決まりどおり `pins.json` を書かない。arm64 のミラーを先に置いていれば、次の週にはアセットがあるので置き直さずに使う。
+- 取り込みに成功したときも、ログに何を取り込んだかを出す。
+
+**`run()` での順序**: arm64 の追従は、`run()` の中で他のピンの再ピン（`refresh_pins()`）より先に行う。
+- 取り込んだら、arm64 だけ新しいエントリに差し替えた **pins の写し**を `refresh_pins()` に渡す。もとの pins の dict はその場で書き換えない。書き換えると、`main()` の `new_pins != pins` が偽になって、`pins.json` が書かれなくなる。
+- arm64 の変更は `run()` で変更の一覧に足す。
+- 警告は `--alerts-out` のファイルへ、`refresh_pins()` より先に書き出す。他の配布元の失敗で `refresh_pins()` が例外になった週も、arm64 の警告は残る。
+- その週は、#419 の決まりどおり `pins.json` を書かない。arm64 のミラーを先に置いていれば、次の週にはアセットがあるので、置き直さずに使う。
+
+**ワークフローでの知らせ方**:
 - 警告は PR 本文の先頭にも載せる。
-- ワークフローは、PR の作成の後の「Fail if pins need attention」ステップ（`if: !cancelled()`）で、ファイルが空でなければ警告を 1 行ずつ `::error::` で出して、ジョブを失敗させる。ミラーの点検の警告も同じステップを通る。
+- ワークフローの最後の「Fail if pins need attention」ステップ（`if: !cancelled()`）が、ファイルが空でなければ警告を 1 行ずつ `::error::` で出して、ジョブを失敗させる。このステップは PR の作成の後にある。ミラーの点検の警告も同じステップを通る。
 - Refresh pins が成功したのにファイルが無いときは、仕組みの不備として失敗させる。
-- 配布元が戻らない限り毎週失敗する。そのときは配布元の状況を確かめ、必要なら上の「人手の更新」で直すか、入手元を見直す。
+- 配布元が戻らない限り、毎週失敗する。そのときは配布元の状況を確かめ、必要なら上の「人手の更新」で直すか、入手元を見直す。
 
-**署名の確認とスモーク（リリースのビルド）**: `release.yml` の macOS arm64 のビルドで、`download_binaries.py` の直後・PyInstaller の前に `scripts/check_mac_ffmpeg.py` を実行する。PyInstaller が同梱するバイナリに署名を付け直すので、配布元の署名を確かめられるのはこの位置だけ。
+#### 署名の確認とスモーク
 
-- **署名**: ffmpeg / ffprobe それぞれについて、次の 2 点を確かめる。
-  - `codesign --verify --strict` が成功する。
-  - `codesign -dv --verbose=4` の出力の `TeamIdentifier=` の値が、`pins.json` の `ffmpeg-mac.arm64.team_id`（`KU3N25YGLU`）と一致する。Team ID の正本は台帳の 1 か所で、スクリプトはそこから読む。
-- **スモーク**: 入力は lavfi で作る。アプリが使う変換を 1 本ずつ実行し、次を確かめる。
+`scripts/check_mac_ffmpeg.py` が行う。macOS arm64 のランナーで、次の 2 か所から走らせる。
+
+- **PR**: `.github/workflows/check-mac-ffmpeg.yml` を、`bin/pins.json`・`scripts/check_mac_ffmpeg.py`・`scripts/download_binaries.py`・このワークフロー自身を変える PR と、`workflow_dispatch` で走らせる（`macos-latest`）。
+  - `download_binaries.download_ffmpeg()`（ビルドと同じ取得と sha256 の照合）でミラーから ffmpeg / ffprobe を取得してから、確かめる。
+  - 自動のピン更新の PR も `PIN_UPDATE_TOKEN` で作るので、この確認が走る。署名の合わないビルドを、マージの前に止める（ユーザー確認）。
+- **リリースのビルド**: `release.yml` の macOS arm64 のビルドで、`download_binaries.py` の直後・PyInstaller の前に走らせる。
+  - PyInstaller は同梱するバイナリに ad-hoc の署名を付け直す（`yt-gui.spec` の `codesign_identity=None`）。配布元の署名を確かめられるのは、この位置だけ。
+
+確かめること:
+
+- **ランナー**: `platform.machine()` が `arm64` でなければ失敗にする。matrix の誤りで x86_64 のバイナリを確かめるのを防ぐ。
+- **署名**: ffmpeg / ffprobe それぞれに、次の要件式で `codesign --verify --strict -R=<要件>` を実行し、成功することを求める。
+  - 要件式: `anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "<team_id>"`
+  - これは Apple の証明書の鎖、Developer ID の中間証明書、Developer ID Application の証明書、Team ID を同時に縛る。
+  - `--verify` だけ、または `-dv` の `TeamIdentifier=` の文字列だけでは、Apple の鎖を確かめない。
+  - Team ID の正本は `pins.json` の `ffmpeg-mac.arm64.team_id`（`KU3N25YGLU`）で、スクリプトはそこから読む。
+  - `codesign -dv --verbose=4` の出力（**標準エラー**に出る）はログに出し、`TeamIdentifier=` が台帳と一致することも確かめる。
+- **バイナリの性質**: 自動追従で、気づかずに対応 OS を外れるのを防ぐ。osxexperts 版は minos 13.0 だった。
+  - `lipo -archs` が `arm64` だけであること。
+  - `LC_BUILD_VERSION` の minos（`otool -l` で読む）が、アプリの対応する最低の macOS（12.0。[spec/overview.md](spec/overview.md)）以下であること。
+- **スモーク**: 入力は lavfi で作る。
   - `ffmpeg -version` の出力が `ffmpeg version` を含む。
   - MP4（`-c:v libx264 -c:a aac`）: 出力を ffprobe で読み、映像が `h264`、音声が `aac`。
   - MP3（`libmp3lame`）: 出力が `mp3`。
   - FLAC: 出力が `flac`。
-  - `ass=` のフィルタ: その場で書いた .ass を焼き込み、終了コードが 0 で、出力ファイルが空でない。静的リンクの fontconfig がビルド時のパスを見に行って失敗しうるので、必ず含める。
-- **失敗したとき**: どれか 1 つでも失敗したら、原因を標準エラーに出し、非 0 で終わってビルドを止める。
-- **ログ**: 各検査の実行と Team ID の実際の値をログに出す。
+  - `ass=`: アプリと同じく `Hiragino Sans` の日本語の文字列を大きく描く .ass をその場で書く。同じ入力の 1 フレームを、字幕ありとなしで `framemd5` に出し、両者が違うことを求める。
+    - libass はフォントや fontconfig の設定が見つからなくても、警告を出すだけで終了コード 0 になることがある。終了コードと出力の有無だけでは、描かれていないことを見逃す。
+    - 標準エラーに `Fontconfig error` または `fontselect: failed` が出たら失敗にする。
+- **失敗したとき**: どれか 1 つでも失敗したら、原因を標準エラーに出し、非 0 で終わる。
+- **ログ**: 各検査の実行と、Team ID・minos の実際の値をログに出す。
 
-**限定**:
-- 署名の確認は macOS arm64 のリリースのビルド（とドライラン）でだけ行う。x86_64（evermeet）と他の OS には適用しない。
-- 週次のピン更新は ubuntu のランナーで動き、`codesign` が無いので、署名はそこでは確かめない。署名の合わないビルドがピン更新の PR に入っても、マージの後の最初のリリースのビルド（またはドライラン）で止まる。
-- 公証（notarization）は確かめない。配布元のページによると、公証されているのはインストーラ（pkg）だけで、zip の中のバイナリは対象外。
-- GPL の対応ソースの案内は、FFmpeg のその版のタグと、配布元のビルドスクリプトのリポジトリ（`https://git.martin-riedl.de/ffmpeg/build-script`）を示す。配布元は版ごとのビルドスクリプトの commit を示していないので、リポジトリまでしか指せない。
+#### 限定
+
+- **署名を確かめる場所**: 署名の確認は、macOS arm64 のランナーで走る 2 か所でだけ行う。`pins.json` 等を変える PR と、リリースのビルド（とドライラン）である。
+  - 週次のピン更新は ubuntu のランナーで動き、`codesign` が無いので、そこでは確かめない。
+  - x86_64（evermeet）と他の OS には適用しない。
+- **公証**: 公証（notarization）は確かめない。配布元のページによると、公証されているのはインストーラ（pkg）だけで、zip の中のバイナリは対象外。
+- **ランナーからの到達**: 週次の実行がランナーから martin-riedl.de に到達することは、最新のビルドのリダイレクトでしか毎週は確かめない。ピンと同じなら、`.sha256` と zip は取得しないため。配布元は Cloudflare 経由で、#265 のようにランナーへブロックを返すおそれがある。
+  - `.sha256` と zip の取得は、新しいビルドが出た週に初めてランナーから通る。そこで失敗したら警告になるので、手元から「人手の更新」で取り込む。
+- **GPL の対応ソース**: 案内は、FFmpeg のその版のタグと、配布元のビルドスクリプトのリポジトリ（`https://git.martin-riedl.de/ffmpeg/build-script`）を示す。配布元は版ごとのビルドスクリプトの commit を示していないので、リポジトリまでしか指せない。
 
 
 ### PR 作成トークン（secret `PIN_UPDATE_TOKEN`）

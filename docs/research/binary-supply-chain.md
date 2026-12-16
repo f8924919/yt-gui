@@ -114,12 +114,12 @@ GitHub package ではないため Dependabot は直接使えない。現実解�
        - `ffmpeg.zip.sha256`: `1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1  ffmpeg.zip`
        - `ffprobe.zip.sha256`: `6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd  ffprobe.zip`
        同じサイトに置かれているので、これだけでは TOFU と同じ強さ。台帳はこの zip の値で照合する（`verify: zip`。osxexperts の `verify: binary` はやめた）。
-     - **コード署名**: zip の中身は実行ファイル 1 つ（`ffmpeg` / `ffprobe`）で、arm64 専用の Mach-O（cputype `0x100000c`）。署名の CodeDirectory の Team ID は `KU3N25YGLU`。CMS の証明書の鎖は `Developer ID Application: Martin Riedl (KU3N25YGLU)` → `Developer ID Certification Authority (G2)` → `Apple Root CA`。これは Windows で署名の欄を読み出しただけで、暗号的な検証ではない。暗号的な検証は、macOS arm64 のリリースビルドで取得の直後に `codesign --verify --strict` と Team ID の照合で行う（[build.md](../build.md)「macOS arm64 の自動追従と署名の確認」）。同じサイトの sha256 が差し替えられても、Martin Riedl の Developer ID の鍵が無ければ署名は作れないので、TOFU より強い。公証（notarization）は確かめない（配布元のページによると、公証されているのはインストーラ（pkg）だけ）。
+     - **コード署名**: zip の中身は実行ファイル 1 つ（`ffmpeg` / `ffprobe`）で、arm64 専用の Mach-O（cputype `0x100000c`）。署名の CodeDirectory の Team ID は `KU3N25YGLU`。CMS の証明書の鎖は `Developer ID Application: Martin Riedl (KU3N25YGLU)` → `Developer ID Certification Authority (G2)` → `Apple Root CA`。これは Windows で署名の欄を読み出しただけで、暗号的な検証ではない。暗号的な検証は、`pins.json` を変える PR と macOS arm64 のリリースのビルドで、取得の直後に、Apple の鎖・Developer ID・Team ID を縛る要件式（`anchor apple generic and … certificate leaf[subject.OU] = "KU3N25YGLU"`）での `codesign --verify --strict -R` で行う（[build.md](../build.md)「macOS arm64 の自動追従と署名の確認」）。`--verify` だけ、または `TeamIdentifier=` の文字列の照合だけでは Apple の鎖を確かめないので、要件式で縛る。そうすれば、同じサイトの sha256 が差し替えられても、Martin Riedl の Developer ID の鍵が無ければ通る署名は作れないので、TOFU より強い。公証（notarization）は確かめない（配布元のページによると、公証されているのはインストーラ（pkg）だけ）。
      - **最低の macOS**: `LC_BUILD_VERSION` の minos は 12.0。アプリの対応（macOS 12 以上。[spec/overview.md](../spec/overview.md)）と合う。osxexperts 版は 13.0 で、対応と食い違っていた。動的リンクは `/usr/lib` と `/System/Library/Frameworks` だけ。
      - **構成**: `versions.txt` の configure の行は `--enable-gpl --enable-version3 --enable-openssl … --enable-libass … --enable-libx264 --enable-libx265 --enable-libmp3lame …`。アプリが使う libx264・aac・libmp3lame・flac・libass の `ass=` がそろう。GPLv3 として配る。
      - **対応ソースの案内**: FFmpeg のその版のタグと、配布元が公開するビルドスクリプト（`https://git.martin-riedl.de/ffmpeg/build-script`）を示す。配布元は版ごとのビルドスクリプトの commit を示していないので、ビルドスクリプトはリポジトリまでしか指せない。
 
-     **追従**: 版ごとの URL が残り sha256 も機械で読めるので、週次で自動に追う（ビルド単位。作り直しも取り込む）。真正性の確立（本節の優先順位）は、ピン更新の時点の公開 sha256 と、ビルドのたびの署名の確認の二段で行う。詳細の正本は [build.md](../build.md)「macOS arm64 の自動追従と署名の確認」。
+     **追従**: 版ごとの URL が残り sha256 も機械で読めるので、週次で自動に追う（ビルド単位。作り直しも取り込む）。真正性の確立（本節の優先順位）は、ピン更新の時点の公開 sha256 と、`pins.json` を変える PR・macOS arm64 のリリースのビルドでの署名の確認の二段で行う。詳細の正本は [build.md](../build.md)「macOS arm64 の自動追従と署名の確認」。
 
 つまり **「更新時だけは人＋上流チェックサムで真正性を担保し、以後は台帳のピンで固定」** という二段構えとする。
 

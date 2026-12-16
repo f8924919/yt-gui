@@ -5,7 +5,7 @@
 > ブランチ: `feature/430-arm64-ffmpeg-source`
 > 基点: `90126c1`
 
-受け入れ条件の正本は Issue（2026-12-16 に criteria-review を経て C1〜C12 に確定。同日 C3 (f)・(i) を直した。Issue のコメント参照）。設計の正本は [build.md](../build.md)「macOS arm64 の自動追従と署名の確認」、入手元の根拠は [research/binary-supply-chain.md](../research/binary-supply-chain.md) §5 の 2026-12-16 の追記。前のタスクは [#412](archive/412-arm64-pin-staleness.md)・[#419](archive/419-mirror-binaries-release.md)。
+受け入れ条件の正本は Issue（2026-12-16 に criteria-review を経て C1〜C12 に確定。同日 C3 (f)・(i) を直し、design-review を受けて C3・C4・C6・C7・C8 を補い C13 を足した。Issue のコメント参照）。設計の正本は [build.md](../build.md)「macOS arm64 の自動追従と署名の確認」、入手元の根拠は [research/binary-supply-chain.md](../research/binary-supply-chain.md) §5 の 2026-12-16 の追記。前のタスクは [#412](archive/412-arm64-pin-staleness.md)・[#419](archive/419-mirror-binaries-release.md)。
 
 ## 進捗
 
@@ -21,11 +21,14 @@
 - [ ] C10 PR 本文のまとめ（`_build_summary`・`arm_note`） — 証跡: 未
 - [ ] C11 docs（節の置き換えとリンク・grep・人手の更新・限定句） — 証跡: 未（build.md・research は設計として先に更新済み）
 - [ ] C12 測定器の証跡（変異 → red の表・実物との突き合わせ・対象の列挙） — 証跡: 未
+- [ ] C13 PR での確認（`check-mac-ffmpeg.yml`。paths・macos-latest・取得 → 確認の順。この PR で green） — 証跡: 未
 
 ## 設計（2026-12-16。ユーザー確認と主エージェントの決定）
 
-- ユーザー確認（3 点）: 追従は自動・ビルド単位、取得・照合できないときは警告にして他のピンは続ける、署名は macOS arm64 のビルドで確かめる
+- ユーザー確認（4 点）: 追従は自動・ビルド単位、取得・照合できないときは警告にして他のピンは続ける、署名は macOS arm64 のビルドで確かめる、署名は `pins.json` を変える PR でも確かめる（design-review の指摘を受けて。リリースのビルドだけだとタグの push の後に止まる）
 - 主エージェントの決定: ピンの `version` は `9.1` の形・ID は `upstream_url` で持つ、巻き戻しは警告、`--mirror-only` では追わない、直近 3 版はタグ単位のまま、GPL の案内は FFmpeg のタグとビルドスクリプトのリポジトリ、公証は確かめない
+- design-review（2026-12-16）を受けた主エージェントの決定: `run()` では arm64 だけ差し替えた pins の写しを `refresh_pins()` に渡し、arm64 の変更は `run()` で足す（もとの dict を書き換えない）／arm64 の追従の中の例外はミラーの失敗も含めてすべて警告（#419 の例外）／`verify` は `_mirror_groups` から渡し、キーが無ければ `zip`、未知の値は例外（`check_mirrors` の try の外で）／署名は要件式（`-R`）で Apple の鎖と Team ID を縛る／arch と minos の検査を足す／`ass=` は字幕ありとなしの `framemd5` の違いと stderr の fontconfig の警告で見る／`.sha256` は版ごとの URL の隣から取り、一時的な失敗は取り直す／zip は `_download_verified`／ピンの形が違う・版が下がるときは警告／ffmpeg と ffprobe の食い違いは 1 回だけ読み直す／osxexperts の塊の中の `_PAGE_RETRY_WAITS`・`_is_transient`・`_RERUN_HINT`・`_write_alerts`・`_same_version` は残す
+- 見送り（限定として docs に書いた）: ランナーから `.sha256` と zip を取る経路は、新しいビルドが出た週に初めて通る（ピン更新のワークフローは PR の作成先が main に固定で、ブランチから試せない）
 - 実装の形（設計の正本は build.md）:
   - `scripts/refresh_pins.py`: osxexperts の検査（`_parse_osxexperts_arm64`・`check_ffmpeg_mac_arm64`・関連の定数と補助）を外し、arm64 の追従（リダイレクトの読み取り → `.sha256` → 取得 → 照合 → `_ensure_mirrored` → エントリの書き換え）を足す。`run()` で `refresh_pins()` より先に呼び、警告を先に書く。ミラーの点検の 3 か所（`mirror_unmirrored` の digest・展開後の照合、`check_mirrors` の digest）をピンの `verify` で分ける。`_mirror_body` の arm64 のソースの案内、`_build_summary`・`arm_note` の文言を直す
   - `scripts/check_mac_ffmpeg.py`（新規）: 署名の確認（`codesign --verify --strict`・`TeamIdentifier=`）とスモーク。`codesign` と ffmpeg の呼び出しは差し替えられる形にする
@@ -33,6 +36,8 @@
   - `scripts/download_binaries.py`: `THIRD-PARTY-NOTICES` の `distribution` を直す（arm64 は `verify: zip` の経路にそのまま乗る見込み）
   - `.github/workflows/release.yml`: macOS arm64 だけ、取得の直後・PyInstaller の前に `check_mac_ffmpeg.py` を実行する
   - `.github/workflows/update-binaries.yml`: 失敗のステップの名前を「Fail if pins need attention」にし、コメントを直す
+  - `.github/workflows/check-mac-ffmpeg.yml`（新規）: `pins.json` 等を変える PR と `workflow_dispatch` で、macos-latest でミラーから取得して `check_mac_ffmpeg.py` を実行する
+  - テストの新規ファイル: `tests/test_check_mac_ffmpeg.py`・release.yml と check-mac-ffmpeg.yml の構造のテスト
   - テスト: osxexperts のフィクスチャと検査のテストを外し、上の各条件のテストを足す。実物との突き合わせのフィクスチャ（`.sha256` の中身・リダイレクトの `Location`・macOS の `codesign -dv` の出力）を `tests/data/` に置く
 
 ## 調査の記録（2026-12-16）
@@ -48,9 +53,8 @@
 
 ## 次にやること
 
-1. design-review（推奨 yes。複数モジュール横断・外部配布元への信頼・測定器を含む）
-2. テスト先行（C3〜C10 のテストを先に書いて red を記録する）
-3. 実装 → green → 変異 → red
-4. ユーザーの了承を得てミラーを作り、ピンを差し替える → ドライラン（release・update-binaries）→ `codesign -dv` の実物をフィクスチャに足す
+1. テスト先行（C3〜C10 のテストを先に書いて red を記録する）
+2. 実装 → green → 変異 → red
+3. ユーザーの了承を得てミラーを作り、ピンを差し替える → ドライラン（release・update-binaries）→ `codesign -dv` の実物をフィクスチャに足す
 
 訂正ログ: 0 件
