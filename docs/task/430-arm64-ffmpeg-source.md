@@ -18,7 +18,7 @@
 - [x] C7 ビルドの取得 — 証跡: `test_mac_arm64_zip_verify_*`・`test_mac_arm64_unknown_verify_fails_before_any_download`・既存の `verify: binary` のテスト。変異 5d
 - [ ] C8 署名の確認とスモーク — 証跡: `tests/test_check_mac_ffmpeg.py`・`tests/test_release_workflow.py`。リリースのドライラン run 49719152467 の macos-latest arm64 で全検査が通過（下の記録）。`otool -l` の実物は run 49720321336（`test_real_otool_build_version_passes_minos_check`）。ad-hoc の対照は PR の check-mac-ffmpeg で
 - [x] C9 GPL の対応ソースの案内 — 証跡: `test_third_party_notices_ffmpeg_mac_arm64_points_to_martin_riedl`・`test_mirror_body_mac_arm64_points_to_martin_riedl`。実物のミラー `bin-ffmpeg-mac-arm64-9.1-71a65bb5` の本文も同じ
-- [x] C10 PR 本文のまとめ — 証跡: `test_build_summary_*`（行単位の一致で比べる）・`refresh_ffmpeg_mac` の `arm_note` のテスト
+- [x] C10 PR 本文のまとめ — 証跡: `test_build_summary_arm64_alert_guidance_points_to_martin_riedl`・`test_build_summary_footer_without_alerts`（行単位の一致で比べる）、他の `test_build_summary_*`（部分一致）・`refresh_ffmpeg_mac` の `arm_note` のテスト
 - [ ] C11 docs — 証跡: build.md・research は設計として更新済み。grep の結果は PR 本文
 - [x] C12 測定器の証跡 — 証跡: 下の「証跡」の変異 → red の表（`50c2af9` で 41 個）・対象の列挙（下の「対象の列挙」）・実物との突き合わせ（`test_arm64_takes_real_martin_riedl_responses`・`test_real_pins_json_arm64_matches_martin_riedl_fixtures`・`test_real_codesign_dv_output_passes_signature_check`）
 - [ ] C13 PR での確認 — 証跡: `tests/test_check_mac_ffmpeg_workflow.py`。この PR での green は PR を出した後
