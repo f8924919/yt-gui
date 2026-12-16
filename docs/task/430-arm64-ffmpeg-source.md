@@ -12,7 +12,7 @@
 - [x] C1 入手元の根拠 — 証跡: research の「追記（2026-12-16・#430）」。Windows で読んだ値に加え、macOS の実物（`codesign -dv` は run 49719152467、`otool -l` は run 49720321336）の行を引用
 - [x] C2 ピンの差し替え — 証跡: 下の「ミラーの作成とピンの差し替え」。`3a6a32c`
 - [x] C3 自動追従 — 証跡: `tests/test_refresh_pins.py` の `test_arm64_*`・`test_run_*`。run()・main() を通すテスト（`test_run_takes_arm64_into_a_copy_and_reports_it_first`・`test_run_takes_arm64_version_up`・`test_main_writes_pins_json_when_arm64_is_taken`）で arm64 のエントリ全体と PR 本文の行を期待値で比べる（`50c2af9`）。実物の配布元に対して書き込みなしで 1 回実行し「変更なし」（下の記録）
-- [x] C4 失敗の扱い — 証跡: 原因 26 種（`_FAIL_CASES`。接続失敗・タイムアウトを含む）ごとの警告文の全文の表 `_FAIL_REASONS` で、`test_arm64_failure_skips_arm64_with_one_single_line_alert`・`test_run_each_arm64_failure_writes_its_alert_and_still_refreshes`（(1)(2)）・`test_run_each_arm64_failure_alert_survives_refresh_failure`（(3)）。取り直しは `test_arm64_connection_failure_is_retried_then_alerted`（`50c2af9`）・`tests/test_update_binaries_workflow.py`（ステップ名 `Fail if pins need attention`）
+- [x] C4 失敗の扱い — 証跡: 原因 29 種（`_FAIL_CASES`。接続失敗・タイムアウト・zip の取得の失敗を含む）ごとの警告文の全文の表 `_FAIL_REASONS` で、`test_arm64_failure_skips_arm64_with_one_single_line_alert`・`test_run_each_arm64_failure_writes_its_alert_and_still_refreshes`（(1)(2)）・`test_run_each_arm64_failure_alert_survives_refresh_failure`（(3)）。取り直しは `test_arm64_connection_failure_is_retried_then_alerted`（`50c2af9`・`68d88c3`・`b5f9912`）・`tests/test_update_binaries_workflow.py`（ステップ名 `Fail if pins need attention`）
 - [ ] C5 osxexperts に依存しない — 証跡: 検査・フィクスチャ・テストは削除済み（`408e8c9`）。通信先は `test_run_talks_only_to_martin_riedl`。grep の結果は PR 本文。**週次の green はマージ後に main で `workflow_dispatch`**
 - [x] C6 ミラーの点検の分岐 — 証跡: `_verify_of` と 3 か所。`test_verify_of_*`・`test_check_mirrors_*verify*`・`test_mirror_unmirrored_*verify*`・`test_mirror_unmirrored_arm64_zip_*`。変異 5a〜5c
 - [x] C7 ビルドの取得 — 証跡: `test_mac_arm64_zip_verify_*`・`test_mac_arm64_unknown_verify_fails_before_any_download`・既存の `verify: binary` のテスト。変異 5d
@@ -20,7 +20,7 @@
 - [x] C9 GPL の対応ソースの案内 — 証跡: `test_third_party_notices_ffmpeg_mac_arm64_points_to_martin_riedl`・`test_mirror_body_mac_arm64_points_to_martin_riedl`。実物のミラー `bin-ffmpeg-mac-arm64-9.1-71a65bb5` の本文も同じ
 - [x] C10 PR 本文のまとめ — 証跡: `test_build_summary_arm64_alert_guidance_points_to_martin_riedl`・`test_build_summary_footer_without_alerts`（行単位の一致で比べる）、他の `test_build_summary_*`（部分一致）・`refresh_ffmpeg_mac` の `arm_note` のテスト
 - [ ] C11 docs — 証跡: build.md・research は設計として更新済み。grep の結果は PR 本文
-- [x] C12 測定器の証跡 — 証跡: 下の「証跡」の変異 → red の表（`50c2af9` で 41 個）・対象の列挙（下の「対象の列挙」）・実物との突き合わせ（`test_arm64_takes_real_martin_riedl_responses`・`test_real_pins_json_arm64_matches_martin_riedl_fixtures`・`test_real_codesign_dv_output_passes_signature_check`）
+- [x] C12 測定器の証跡 — 証跡: 下の「証跡」の変異 → red の表（`b5f9912` で 44 個）・対象の列挙（下の「対象の列挙」）・実物との突き合わせ（`test_arm64_takes_real_martin_riedl_responses`・`test_real_pins_json_arm64_matches_martin_riedl_fixtures`・`test_real_codesign_dv_output_passes_signature_check`）
 - [ ] C13 PR での確認 — 証跡: `tests/test_check_mac_ffmpeg_workflow.py`。この PR での green は PR を出した後
 
 ## 設計（2026-12-16。ユーザー確認と主エージェントの決定）
@@ -105,22 +105,22 @@
 - ハーネスは scratchpad の使い捨てのスクリプト。各変異では、対象の 1 か所がちょうど 1 回現れることを確かめてから置き換え、該当のテストファイルを pytest で流す。
 - 流した後は `git checkout --` で戻し、`git diff --quiet` で戻ったことを確かめる。
 - 当たらない・収集 0 件・戻せないときは止める。
-- 経緯: 最初の回は 7a で「対象 0 件」で止まった（CRLF の作業コピーのため。LF に直して最初からやり直した）。`5bdc19b` の前の回では 3b（`_fetch_verified` から照合を外す）と 1b の片方（`pin_other_host`）が生き残り、テストを足して閉じた。`f48d549` で N1〜N4 を足した。評価ゲート 1 巡目の指摘（下の巡回表）を受けて、接続失敗の経路 C1〜C3 を足し、検出器の変わった後の `HEAD` で全部をやり直した。
+- 経緯: 最初の回は 7a で「対象 0 件」で止まった（CRLF の作業コピーのため。LF に直して最初からやり直した）。`5bdc19b` の前の回では 3b（`_fetch_verified` から照合を外す）と 1b の片方（`pin_other_host`）が生き残り、テストを足して閉じた。`f48d549` で N1〜N4 を足した。評価ゲート 1 巡目の指摘（下の巡回表）を受けて、接続失敗の経路 C1〜C3 を足し、検出器の変わった後の `HEAD` で全部をやり直した。2 巡目の指摘で zip の取得の失敗の Z1〜Z3 を足した。Z2（zip の照合の `except` を `Exception` に広げる）は `856bafe` で生き残り、取得でも照合でもない失敗のケース（`zip_local_error`）を足して `b5f9912` で閉じた。
 
-下の表は `50c2af9` での結果で、41 個すべてが red、どれも狙ったテストを含む。無変異の green は先に確かめた（各ファイルの passed: check_mac_ffmpeg 65・そのワークフロー 7・download_binaries 91・refresh_pins 293・release 3）。
+下の表は `b5f9912` での結果で、44 個すべてが red、どれも狙ったテストを含む。無変異の green は先に確かめた（各ファイルの passed: check_mac_ffmpeg 65・そのワークフロー 7・download_binaries 91・refresh_pins 302・release 3）。
 
-壊す前のコミット: `50c2af9`
+壊す前のコミット: `b5f9912`
 
 | # | 観点 | ファイル | 結果 | 落ちたテスト | 狙ったテストを含む |
 |---|---|---|---|---|---|
-| 1a | (1) ピンと最新の比較 | `scripts/refresh_pins.py` | red（41 件） | test_arm64_new_build_same_version_is_taken, test_arm64_new_version_is_taken, test_arm64_versions_are_compared_numerically, test_arm64_mismatch_resolved_by_one_reread, test_arm64_failure_skips_arm64_with_one_single_line_alert[draft_mirror], test_arm64_failure_skips_arm64_with_one_single_line_alert[rollback] ほか 35 件 | ○ |
+| 1a | (1) ピンと最新の比較 | `scripts/refresh_pins.py` | red（50 件） | test_arm64_new_build_same_version_is_taken, test_arm64_new_version_is_taken, test_arm64_versions_are_compared_numerically, test_arm64_mismatch_resolved_by_one_reread, test_arm64_failure_skips_arm64_with_one_single_line_alert[draft_mirror], test_arm64_failure_skips_arm64_with_one_single_line_alert[rollback] ほか 44 件 | ○ |
 | 1b | (1) ピンの upstream_url の形 | `scripts/refresh_pins.py` | red（6 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[pin_relative], test_arm64_failure_skips_arm64_with_one_single_line_alert[pin_tool_swapped], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[pin_relative], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[pin_tool_swapped], test_run_each_arm64_failure_alert_survives_refresh_failure[pin_relative], test_run_each_arm64_failure_alert_survives_refresh_failure[pin_tool_swapped] | ○ |
 | 1c | (1) Location の完全一致 | `scripts/refresh_pins.py` | red（7 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[other_host], test_arm64_failure_skips_arm64_with_one_single_line_alert[protocol_relative], test_arm64_alert_hides_location_but_keeps_state, test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[other_host], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[protocol_relative], test_run_each_arm64_failure_alert_survives_refresh_failure[other_host] ほか 1 件 | ○ |
 | 1d | (1) Location のツール名 | `scripts/refresh_pins.py` | red（3 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[other_tool], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[other_tool], test_run_each_arm64_failure_alert_survives_refresh_failure[other_tool] | ○ |
 | 2 | (2) ffmpeg と ffprobe の食い違い | `scripts/refresh_pins.py` | red（5 件） | test_arm64_mismatch_unresolved_is_skipped, test_arm64_mismatch_resolved_by_one_reread, test_arm64_failure_skips_arm64_with_one_single_line_alert[unresolved], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[unresolved], test_run_each_arm64_failure_alert_survives_refresh_failure[unresolved] | ○ |
 | 3a | (3) .sha256 のファイル名 | `scripts/refresh_pins.py` | red（3 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[sha_file_wrong_name], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[sha_file_wrong_name], test_run_each_arm64_failure_alert_survives_refresh_failure[sha_file_wrong_name] | ○ |
 | 3b | (3) zip の照合（_fetch_verified） | `scripts/refresh_pins.py` | red（1 件） | test_fetch_verified_checks_sha256_of_the_download | ○ |
-| 3c | (3) 照合に渡す期待値 | `scripts/refresh_pins.py` | red（15 件） | test_arm64_new_build_same_version_is_taken, test_arm64_new_version_is_taken, test_arm64_versions_are_compared_numerically, test_arm64_mismatch_resolved_by_one_reread, test_arm64_accepts_absolute_location, test_arm64_failure_skips_arm64_with_one_single_line_alert[draft_mirror] ほか 9 件 | ○ |
+| 3c | (3) 照合に渡す期待値 | `scripts/refresh_pins.py` | red（18 件） | test_arm64_new_build_same_version_is_taken, test_arm64_new_version_is_taken, test_arm64_versions_are_compared_numerically, test_arm64_mismatch_resolved_by_one_reread, test_arm64_accepts_absolute_location, test_arm64_failure_skips_arm64_with_one_single_line_alert[draft_mirror] ほか 12 件 | ○ |
 | 4a | (4) 巻き戻し | `scripts/refresh_pins.py` | red（4 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[rollback], test_arm64_rollback_alert_says_so, test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[rollback], test_run_each_arm64_failure_alert_survives_refresh_failure[rollback] | ○ |
 | 4b | (4) 版の後退 | `scripts/refresh_pins.py` | red（4 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[version_down], test_arm64_version_down_fetches_nothing, test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[version_down], test_run_each_arm64_failure_alert_survives_refresh_failure[version_down] | ○ |
 | 4c | (4) 同じ ID で別の版 | `scripts/refresh_pins.py` | red（3 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[same_id_other_version], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[same_id_other_version], test_run_each_arm64_failure_alert_survives_refresh_failure[same_id_other_version] | ○ |
@@ -128,9 +128,9 @@
 | 5b | (5) check_mirrors の分岐 | `scripts/refresh_pins.py` | red（3 件） | test_check_mirrors_arm64_zip_compares_digest, test_check_mirrors_unknown_verify_raises_instead_of_alerting, test_check_mirrors_unknown_verify_raises_even_if_unmirrored | ○ |
 | 5c | (5) mirror_unmirrored の分岐 | `scripts/refresh_pins.py` | red（3 件） | test_check_mirrors_arm64_zip_compares_digest, test_mirror_unmirrored_arm64_zip_checks_zip_sha, test_mirror_unmirrored_arm64_zip_mismatch_fails | ○ |
 | 5d | (5) 取得側の未知の verify | `scripts/download_binaries.py` | red（1 件） | test_mac_arm64_unknown_verify_fails_before_any_download | ○ |
-| 6a | (6) arm64 の警告を加える | `scripts/refresh_pins.py` | red（55 件） | test_run_follows_arm64_then_checks_mirrors_then_writes_alerts_then_refreshes, test_run_arm64_failure_writes_alert_and_still_refreshes, test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[connection_failed], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[draft_mirror], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[http_503_exhausted], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[no_location] ほか 49 件 | ○ |
-| 6b | (6) 失敗を警告に変える | `scripts/refresh_pins.py` | red（87 件） | test_arm64_mismatch_unresolved_is_skipped, test_arm64_failure_skips_arm64_with_one_single_line_alert[connection_failed], test_arm64_failure_skips_arm64_with_one_single_line_alert[http_503_exhausted], test_arm64_failure_skips_arm64_with_one_single_line_alert[no_location], test_arm64_failure_skips_arm64_with_one_single_line_alert[other_arch], test_arm64_failure_skips_arm64_with_one_single_line_alert[other_host] ほか 81 件 | ○ |
-| 6c | (6) 警告を再ピンより先に書く | `scripts/refresh_pins.py` | red（58 件） | test_run_follows_arm64_then_checks_mirrors_then_writes_alerts_then_refreshes, test_run_writes_empty_alerts_file_when_no_alerts, test_run_arm64_failure_writes_alert_and_still_refreshes, test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[connection_failed], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[draft_mirror], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[http_503_exhausted] ほか 52 件 | ○ |
+| 6a | (6) arm64 の警告を加える | `scripts/refresh_pins.py` | red（61 件） | test_run_follows_arm64_then_checks_mirrors_then_writes_alerts_then_refreshes, test_run_arm64_failure_writes_alert_and_still_refreshes, test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[connection_failed], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[draft_mirror], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[http_503_exhausted], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[no_location] ほか 55 件 | ○ |
+| 6b | (6) 失敗を警告に変える | `scripts/refresh_pins.py` | red（96 件） | test_arm64_mismatch_unresolved_is_skipped, test_arm64_failure_skips_arm64_with_one_single_line_alert[connection_failed], test_arm64_failure_skips_arm64_with_one_single_line_alert[http_503_exhausted], test_arm64_failure_skips_arm64_with_one_single_line_alert[no_location], test_arm64_failure_skips_arm64_with_one_single_line_alert[other_arch], test_arm64_failure_skips_arm64_with_one_single_line_alert[other_host] ほか 90 件 | ○ |
+| 6c | (6) 警告を再ピンより先に書く | `scripts/refresh_pins.py` | red（64 件） | test_run_follows_arm64_then_checks_mirrors_then_writes_alerts_then_refreshes, test_run_writes_empty_alerts_file_when_no_alerts, test_run_arm64_failure_writes_alert_and_still_refreshes, test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[connection_failed], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[draft_mirror], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[http_503_exhausted] ほか 58 件 | ○ |
 | 6d | (6) 取り込んだ arm64 を再ピンへ渡す | `scripts/refresh_pins.py` | red（3 件） | test_run_takes_arm64_into_a_copy_and_reports_it_first, test_run_takes_arm64_version_up, test_main_writes_pins_json_when_arm64_is_taken | ○ |
 | 7a | (7) 要件式の Team ID | `scripts/check_mac_ffmpeg.py` | red（3 件） | test_k4_requirement_expression[KU3N25YGLU], test_k4_requirement_expression[ABCDE12345], test_negative_control_passes_when_adhoc_copy_is_rejected | ○ |
 | 7b | (7) Team ID の照合 | `scripts/check_mac_ffmpeg.py` | red（3 件） | test_k5_team_identifier_mismatch[other], test_real_codesign_dv_output_passes_signature_check[ffmpeg], test_real_codesign_dv_output_passes_signature_check[ffprobe] | ○ |
@@ -154,6 +154,9 @@
 | C1 | (6) 接続失敗の警告 | `scripts/refresh_pins.py` | red（8 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[connection_failed], test_arm64_failure_skips_arm64_with_one_single_line_alert[timeout], test_arm64_connection_failure_is_retried_then_alerted[connection_failed], test_arm64_connection_failure_is_retried_then_alerted[timeout], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[connection_failed], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[timeout] ほか 2 件 | ○ |
 | C2 | (6) 接続失敗の取り直し（_is_transient） | `scripts/refresh_pins.py` | red（2 件） | test_arm64_connection_failure_is_retried_then_alerted[connection_failed], test_arm64_connection_failure_is_retried_then_alerted[timeout] | ○ |
 | C3 | (6) 問い合わせの HTTP の失敗の文言 | `scripts/refresh_pins.py` | red（6 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[http_503_exhausted], test_arm64_gives_up_after_transient_failures, test_arm64_permanent_failure_is_not_retried, test_run_arm64_failure_writes_alert_and_still_refreshes, test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[http_503_exhausted], test_run_each_arm64_failure_alert_survives_refresh_failure[http_503_exhausted] | ○ |
+| Z1 | (6) zip の取得の HTTP の失敗 | `scripts/refresh_pins.py` | red（3 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[zip_http_404], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[zip_http_404], test_run_each_arm64_failure_alert_survives_refresh_failure[zip_http_404] | ○ |
+| Z2 | (6) zip の照合の失敗と取得の失敗を分ける | `scripts/refresh_pins.py` | red（3 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[zip_local_error], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[zip_local_error], test_run_each_arm64_failure_alert_survives_refresh_failure[zip_local_error] | ○ |
+| Z3 | (6) zip の取得の接続失敗 | `scripts/refresh_pins.py` | red（3 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[zip_connection_failed], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[zip_connection_failed], test_run_each_arm64_failure_alert_survives_refresh_failure[zip_connection_failed] | ○ |
 
 #### 対象の列挙（A8）
 
@@ -176,6 +179,14 @@
 | 7 | 証跡・文言 | C12 の対象の列挙が無い | メモの修正 | この PR で直した（上の「対象の列挙」） |
 | 8 | 証跡・文言 | 署名を確かめる場所の限定句（`docs/build.md:73`・`:208`、research `:117`・`:124`） | docs の修正 | この PR で直した（`50c2af9`） |
 
+2 巡目（`eab7bb6`）: FAIL。[欠陥] 1 件 / [証跡・文言] 2 件。1 巡目の 8 項目はすべて閉じていると確認された。
+
+| # | 区分 | 指摘（要約・`path:line` は 2 巡目の時点） | 閉じ方の種別 | 証跡 |
+|---|---|---|---|---|
+| 1 | 欠陥 | C4 zip の取得の失敗（HTTP・接続失敗）の警告文にテストが無い（`scripts/refresh_pins.py:1208-1209` の汎用の HTTP の分岐に届く経路がテストに無い。変異 Z1・Z2 が生き残った） | コード修正（zip の取得の失敗を「<ツール>: zip を取得できない（…）」に包み、届かなくなった汎用の分岐を外す）＋テスト | `68d88c3`（`zip_http_404`・`zip_connection_failed`）・`b5f9912`（`zip_local_error`）。変異 Z1〜Z3 |
+| 2 | 証跡・文言 | `bin/pins.json:23` の `_comment` に限定句が無い | docs（台帳のコメント）の修正 | この PR で直した（`68d88c3`） |
+| 3 | 証跡・文言 | メモの C10 の「行単位の一致」が `test_build_summary_*` 全体を指している | メモの修正 | この PR で直した（`856bafe`） |
+
 ## 訂正ログ
 
 | 日付 | 誤っていた主張 | 正しい事実 | 洗った伝播先 |
@@ -183,7 +194,7 @@
 
 ## 次にやること
 
-1. 評価ゲートの 2 巡目（上の巡回表を渡す）→ PR（PR で check-mac-ffmpeg が走る。ad-hoc の対照が弾かれたことをログで確かめる）
+1. 評価ゲートの 3 巡目（上の巡回表を渡す）→ PR（PR で check-mac-ffmpeg が走る。ad-hoc の対照が弾かれたことをログで確かめる）
 2. マージ後: main で update-binaries を `workflow_dispatch` し green を確かめる（C5）→ `/finish-task`
 
 訂正ログ: 0 件
