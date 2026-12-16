@@ -16,7 +16,7 @@
 
 | タスク | ステータス | 概要 | 更新日 |
 |---|---|---|---|
-| [430-arm64-ffmpeg-source.md](430-arm64-ffmpeg-source.md) | 進行中 | macOS arm64 の ffmpeg の入手元を osxexperts.net（停止）から martin-riedl.de へ切り替え、自動追従と署名の確認を入れる（#430） | 2026-12-16 |
+| （進行中・未着手のタスクはありません） | — | — | — |
 
 <!-- タスク追加時の記入例:
 | [task-slug.md](task-slug.md) | 未着手 | 1 行サマリ | YYYY-MM-DD |
