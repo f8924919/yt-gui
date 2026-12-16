@@ -146,11 +146,11 @@ def test_pr_body_is_annotated_when_pat_is_missing(
     assert ".annotated." in run, "本文ファイルの書き換えが失われている"
 
 
-# --- macOS arm64 のピンの古さの検知（#412） ---------------------------------
-# 仕様: docs/build.md「macOS arm64 のピンの古さの検知」。警告があっても PR 作成は
-# 止めず、PR 作成の後のステップでジョブを失敗させる。
+# --- macOS arm64 の自動追従とミラーの点検の警告（#430・#419） ---------------
+# 仕様: docs/build.md「macOS arm64 の自動追従と署名の確認」「同梱バイナリのミラー」。
+# 警告があっても PR 作成は止めず、PR 作成の後のステップでジョブを失敗させる。
 
-FAIL_STEP_NAME = "Fail if arm64 pin needs attention"
+FAIL_STEP_NAME = "Fail if pins need attention"
 ALERTS_OPTION = "--alerts-out"
 
 
@@ -166,7 +166,7 @@ def refresh_step(steps: list[dict[str, Any]]) -> dict[str, Any]:
 
 @pytest.fixture(scope="module")
 def fail_step(steps: list[dict[str, Any]]) -> dict[str, Any]:
-    """arm64 の警告でジョブを失敗させるステップを返す。"""
+    """ピンの警告でジョブを失敗させるステップを返す。"""
     matched = [s for s in steps if s.get("name") == FAIL_STEP_NAME]
     assert len(matched) == 1, f"「{FAIL_STEP_NAME}」ステップが失われている"
     return matched[0]

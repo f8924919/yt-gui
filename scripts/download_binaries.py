@@ -421,12 +421,18 @@ def _download_ffmpeg_windows(ffmpeg_path, ffprobe_path):
 def _download_ffmpeg_macos(ffmpeg_dir, ffmpeg_path, ffprobe_path):
     # macOS は arch 別に取得元が異なる（pins.json の ffmpeg-mac.<arch>）:
     #   x86_64 = evermeet.cx（zip の sha256 を検証）
-    #   arm64  = osxexperts.net（公開値が展開後バイナリの sha256 のため展開後に検証）
+    #   arm64  = ffmpeg.martin-riedl.de（zip の sha256。#430）
     # いずれも ffmpeg / ffprobe を個別 ZIP で配布する。
     machine = platform.machine().lower()
     arch = "arm64" if machine == "arm64" else "x86_64"
     pins = _load_pins()["ffmpeg-mac"][arch]
     verify_mode = pins.get("verify", "zip")
+    if verify_mode not in ("zip", "binary"):
+        # 取得の前に止める（未知の値で、照合の無い経路に入らないように）
+        raise PinConfigError(
+            f"[ffmpeg-mac {arch}] bin/pins.json の verify が不正です"
+            f"（zip / binary のどちらか: {verify_mode!r}）。"
+        )
     for tool, out_path in (("ffmpeg", ffmpeg_path), ("ffprobe", ffprobe_path)):
         url = pins[tool]["url"]
         expected = pins[tool]["sha256"]
@@ -605,7 +611,8 @@ COMPONENTS = [
         "distribution": (
             "Windows: https://github.com/BtbN/FFmpeg-Builds (win64-gpl) / "
             "macOS x86_64: https://evermeet.cx/ffmpeg/ / "
-            "macOS arm64: https://www.osxexperts.net/ / "
+            "macOS arm64: https://ffmpeg.martin-riedl.de/ "
+            "(build script: https://git.martin-riedl.de/ffmpeg/build-script) / "
             "Linux: https://github.com/BtbN/FFmpeg-Builds "
             "(linux64-gpl / linuxarm64-gpl)"
         ),

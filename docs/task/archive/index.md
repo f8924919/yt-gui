@@ -104,6 +104,7 @@
 | [412-arm64-pin-staleness.md](412-arm64-pin-staleness.md) | macOS arm64 の ffmpeg ピン（osxexperts.net）の古さを週次で検知する。ページのリンクと文言の両方から Apple Silicon 版を読み（末尾 `.0` の省略を許す）、版・URL・sha256 の掲載・URL の生存をピンと比べる。警告があっても他のピンの PR は作り、最後のステップでジョブを失敗させる。検知はページ上の表示とピンの比較だけで、真正性は人が確認する（Issue #412 / PR #415）。メトリクス: コミット 17（PR #415）・訂正ログ 2 件・evaluator 3 巡 | 2026-11-28 |
 | [413-download-retry-after.md](413-download-retry-after.md) | 同梱バイナリの取得のリトライを `_download_retrying` に切り出し、HTTP 429 / 503 は既定の待ちと Retry-After（秒数・HTTP 日付）の長いほうだけ待って（1 回 120 秒まで）最大 5 回取り直す。他の失敗は今の短いリトライのまま。sha256 未設定は `PinConfigError` で即時中断。macOS arm64 も同じリトライを通し、転送中に壊れた zip は取り直し、展開後の sha256 不一致は取り直さない（Issue #413 / PR #417）。メトリクス: コミット 8（PR #417）・訂正ログ 0 件・evaluator 2 巡 | 2026-11-28 |
 | [419-mirror-binaries-release.md](419-mirror-binaries-release.md) | 同梱の ffmpeg / ffprobe（win・linux・mac-x86_64・mac-arm64）を、ピン更新のときに一度だけ配布元から取得して確かめ、このリポジトリの Release（prerelease、タグ `bin-ffmpeg-<コンポーネント>-<版>-<内容 id>`）にミラーする。ビルドはミラーだけから取得する。再ピンは版が変わったときだけ（BtbN はタグの版）にし、「毎週必ず再ピン」をやめた。ミラーの点検・古いミラーの削除（main だけ・直近 3 版）・手元用の `--mirror-only` / `--force-btbn`、`Retry-After` が 600 秒を超えたら諦める処理を足した。初回の移行はブランチ内で行った（Issue #419 / PR #421）。メトリクス: コミット 14（PR #421）・訂正ログ 0 件・evaluator 4 巡 | 2026-12-02 |
+| [430-arm64-ffmpeg-source.md](430-arm64-ffmpeg-source.md) | macOS arm64 の ffmpeg / ffprobe の入手元を、止まった osxexperts.net から ffmpeg.martin-riedl.de（Developer ID 署名つき・minos 12.0）へ切り替えた。週次のピン更新でビルド単位に自動で追い（配布元の `<zip>.sha256` と照合・ミラーしてから書き換え）、失敗は原因ごとに 1 行の警告にして arm64 だけ見送る。署名（要件式で Apple の鎖と Team ID）・arch・minos・変換のスモークを、`pins.json` を変える PR の check-mac-ffmpeg と macOS arm64 のリリースのビルドで確かめる（Issue #430 / PR #432）。メトリクス: コミット 18（PR #432）・訂正ログ 0 件・evaluator 3 巡 | 2026-12-16 |
 
 ## テスト基盤
 
@@ -232,3 +233,9 @@
 **取得の 429 / 503 への対応（#413）**: [413-download-retry-after.md](413-download-retry-after.md)。v0.8.2 のリリースで evermeet.cx の 429 を受けてビルドが落ちた件への対策。**申し送り**: 実際の配布元が `Retry-After` を返すかは確かめていない（配布元に 429 を出させることはできない）。次に 429 / 503 でリトライが走ったら、ジョブのログの診断の行（`状態=429 Retry-After=…`）で、ヘッダの有無と回復までの待ちを確かめる。待ちの上限を超えて制限が続くと回復しないので、そのときは手で再実行する。取得物を Actions のキャッシュで使い回して配布元へのアクセスを減らす案は、設計レビューで出たが今回の範囲外。
 
 **同梱バイナリのミラー（#419）**: [419-mirror-binaries-release.md](419-mirror-binaries-release.md)。#418 のドライランで evermeet.cx が `Retry-After: 86400` の 429 を返した件と、BtbN の古いタグの削除への対策。**申し送り**: 初回の移行は手元から行い、osxexperts.net が手元のマシン（IPv6 は Cloudflare 経由）にも 429 を返した。名前解決を IPv4 に限ると通ったが、IPv6 が原因かは切り分けていない。手元から `--mirror-only` を実行して osxexperts で止まったら、時間を置くか IPv4 で実行し直す（タスクメモの「初回の移行の記録」）。マージ後の最初の週次の実行で、点検が警告なしで通ること・取得が走らないことを確かめる。
+
+**入手元の切り替え（#430）**: [430-arm64-ffmpeg-source.md](430-arm64-ffmpeg-source.md)。osxexperts.net が 2026-11 末から 404 / 503、12/5 ごろから名前解決できなくなった件への対応。#412 の古さの検知は外し、arm64 も自動追従にした。**申し送り**:
+- マージ時点では、ピン更新のワークフロー（`update-binaries.yml`）を新しい arm64 の追従でランナーから動かしていない（PR の作成先が main に固定でブランチから試せない）。マージ後に main で 1 回手動実行し、arm64 が「変更なし」で警告 0 件になることを確かめる（C5）。
+- ランナーから `.sha256` と zip を取る経路は、新しいビルドが出た週に初めて通る。その週の PR で check-mac-ffmpeg が green になるかを見る。
+- 旧ミラー `bin-ffmpeg-mac-arm64-9.1-b7f34412`（osxexperts 由来）は消していない。直近 3 版の削除は main の週次で働く。
+- 公証（notarization）は確かめていない（[#39](https://github.com/f8924919/yt-gui/issues/39) の範囲）。

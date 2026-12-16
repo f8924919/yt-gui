@@ -50,9 +50,10 @@ jobs:
       # 書き換える（#419。docs/build.md「同梱バイナリのミラー」）。GH_TOKEN はミラーの Release の
       # 作成・削除と GitHub API の呼び出しに使う（このステップだけに渡す）。古いミラーの削除は
       # main での実行だけ（スクリプトが GITHUB_REF を見る）。
-      # macOS arm64（osxexperts.net）のピンの古さとミラーの点検の警告は、再ピンより先に
-      # --alerts-out へ書き出す（警告があってもこのステップは失敗させない。最後のステップで
-      # 失敗させる。#412・#419）。
+      # macOS arm64 は martin-riedl.de の最新のリリースビルドをここで自動に追い（取得・
+      # 照合・ミラー。docs/build.md「macOS arm64 の自動追従と署名の確認」）、追えなかった
+      # ときの警告とミラーの点検の警告は、再ピンより先に --alerts-out へ書き出す（警告が
+      # あってもこのステップは失敗させない。最後のステップで失敗させる。#412・#419・#430）。
       - name: Refresh pins
         id: refresh
         env:
@@ -91,15 +92,15 @@ jobs:
           labels: enhancement
           delete-branch: true
 
-      # macOS arm64 のピンが古い・検査できないとき、ミラーの点検で問題が見つかったときは、
-      # 他のピンの PR を作った後でジョブを失敗させて知らせる（直すまで毎週失敗する。docs/build.md
-      # 「macOS arm64 のピンの古さの検知」「同梱バイナリのミラー」）。ただし、壊れたミラーの
-      # アセット（digest が合わない・state が uploaded でない。arm64 は台帳が展開後の値なので
-      # digest は比べず、state と有無だけ）は Refresh pins の中でも例外になるので、その週は
-      # PR が作られない（無いアセットは置き足すので PR は作られる）。PR 作成が失敗した週も
-      # 走らせる。Refresh pins が成功したのに警告ファイルが
+      # macOS arm64 の追従で警告が出たとき（取得・照合できなかった等）、ミラーの点検で問題が
+      # 見つかったときは、他のピンの PR を作った後でジョブを失敗させて知らせる（直すまで毎週
+      # 失敗する。docs/build.md「macOS arm64 の自動追従と署名の確認」「同梱バイナリのミラー」）。
+      # ただし、壊れたミラーのアセット（digest が合わない・state が uploaded でない。
+      # `verify: binary` のピンは digest を比べず、state と有無だけ）は Refresh pins の中でも
+      # 例外になるので、その週は PR が作られない（無いアセットは置き足すので PR は作られる）。
+      # PR 作成が失敗した週も走らせる。Refresh pins が成功したのに警告ファイルが
       # 無いのは --alerts-out の指定漏れなど仕組みの不備なので、それも失敗にする（偽 PASS 防止）。
-      - name: Fail if arm64 pin needs attention
+      - name: Fail if pins need attention
         if: ${{ !cancelled() }}
         env:
           REFRESH_OUTCOME: ${{ steps.refresh.outcome }}

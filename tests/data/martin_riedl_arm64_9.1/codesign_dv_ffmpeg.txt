@@ -1,0 +1,28 @@
+Executable=/Users/runner/work/yt-gui/yt-gui/bin/ffmpeg/ffmpeg
+Identifier=ffmpeg
+Format=Mach-O thin (arm64)
+CodeDirectory v=20500 size=518258 flags=0x10000(runtime) hashes=16190+2 location=embedded
+VersionPlatform=1
+VersionMin=786432
+VersionSDK=787200
+Hash type=sha256 size=32
+CandidateCDHash sha256=5350cb61f1b69697686f134c0cb0a462032aa788
+CandidateCDHashFull sha256=5350cb61f1b69697686f134c0cb0a462032aa788bfaf71082bec80cbb5671005
+Hash choices=sha256
+CMSDigest=5350cb61f1b69697686f134c0cb0a462032aa788bfaf71082bec80cbb5671005
+CMSDigestType=2
+Executable Segment base=0
+Executable Segment limit=60080128
+Executable Segment flags=0x1
+Page size=4096
+CDHash=5350cb61f1b69697686f134c0cb0a462032aa788
+Signature size=9045
+Authority=Developer ID Application: Martin Riedl (KU3N25YGLU)
+Authority=Developer ID Certification Authority
+Authority=Apple Root CA
+Timestamp=Nov 20, 2026 at 8:34:08 PM
+Info.plist=not bound
+TeamIdentifier=KU3N25YGLU
+Runtime Version=12.3.0
+Sealed Resources=none
+Internal requirements count=1 size=168
