@@ -28,3 +28,4 @@
 | Issue | 概要 | 着手時に読むもの |
 |---|---|---|
 | [#39](https://github.com/f8924919/yt-gui/issues/39) | 配布バイナリのコード署名・公証（Windows Authenticode / macOS 公証） | [build.md](../build.md) |
+| [#430](https://github.com/f8924919/yt-gui/issues/430) | macOS arm64 の ffmpeg の入手元を osxexperts.net（停止）から切り替える。候補は ffmpeg.martin-riedl.de | [build.md](../build.md)「macOS arm64 のピンの古さの検知」・[binary-supply-chain.md](../research/binary-supply-chain.md) |
