@@ -2248,6 +2248,12 @@ def _case_zip_connection_failed(w, pin):
     w.fetch_raises[url] = urllib.error.URLError("down")
 
 
+def _case_zip_local_error(w, pin):
+    # 取得でも照合でもない失敗（書き込み先の不具合など）は、照合の失敗と言わない
+    url = _mr_url(1799999999, "9.1", "ffmpeg")
+    w.fetch_raises[url] = OSError("secret detail")
+
+
 def _case_draft_mirror(w, pin):
     shas = {f"{tool}.zip": w.sha_of(tool, 1799999999, "9.1") for tool in _TOOLS}
     tag = refresh_pins._mirror_tag("mac-arm64", "9.1", shas)
@@ -2296,6 +2302,7 @@ _FAIL_CASES = {
     "timeout": _case_timeout,
     "zip_http_404": _case_zip_http_404,
     "zip_connection_failed": _case_zip_connection_failed,
+    "zip_local_error": _case_zip_local_error,
 }
 
 # 原因ごとの警告の理由（`arm64 のピンを更新できなかった: <理由>。<再実行の案内>`）。
@@ -2342,6 +2349,7 @@ _FAIL_REASONS = {
     "timeout": "接続できない（TimeoutError）",
     "zip_http_404": "ffmpeg: zip を取得できない（HTTP 404）",
     "zip_connection_failed": "ffprobe: zip を取得できない（URLError）",
+    "zip_local_error": "想定外の例外（OSError）",
 }
 
 
@@ -2355,7 +2363,7 @@ def _expected_alert(case: str) -> str:
 def test_fail_reasons_cover_every_case():
     """期待の表と失敗ケースの一覧が一致する（表の漏れで比べずに通るのを防ぐ）。"""
     assert set(_FAIL_REASONS) == set(_FAIL_CASES)
-    assert len(_FAIL_CASES) == 28
+    assert len(_FAIL_CASES) == 29
 
 
 @pytest.mark.parametrize("case", sorted(_FAIL_CASES))
