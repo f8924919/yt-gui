@@ -88,6 +88,14 @@ def test_check_step_downloads_and_comes_after_uv_sync(job: dict[str, Any]) -> No
     assert sync[0] < check[0]
 
 
+def test_check_step_runs_negative_control(job: dict[str, Any]) -> None:
+    """PR の確認では、ad-hoc で署名し直したコピーが弾かれることも毎回確かめる。"""
+    runs = [str(s.get("run", "")) for s in job["steps"]]
+    check = [r for r in runs if "check_mac_ffmpeg.py" in r]
+    assert len(check) == 1
+    assert "--negative-control" in check[0].split()
+
+
 def test_action_refs_match_release_workflow(job: dict[str, Any]) -> None:
     """checkout / setup-uv の参照が、リリースのビルドと同じであること。"""
     release = _load(RELEASE_PATH)

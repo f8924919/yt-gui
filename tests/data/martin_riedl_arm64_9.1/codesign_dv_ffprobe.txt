@@ -1,0 +1,28 @@
+Executable=/Users/runner/work/yt-gui/yt-gui/bin/ffmpeg/ffprobe
+Identifier=ffprobe
+Format=Mach-O thin (arm64)
+CodeDirectory v=20500 size=516787 flags=0x10000(runtime) hashes=16144+2 location=embedded
+VersionPlatform=1
+VersionMin=786432
+VersionSDK=787200
+Hash type=sha256 size=32
+CandidateCDHash sha256=092a77ceadf38314b9b9bf52716c4a4b53673817
+CandidateCDHashFull sha256=092a77ceadf38314b9b9bf52716c4a4b536738172a4520673928934b3e20dac9
+Hash choices=sha256
+CMSDigest=092a77ceadf38314b9b9bf52716c4a4b536738172a4520673928934b3e20dac9
+CMSDigestType=2
+Executable Segment base=0
+Executable Segment limit=59899904
+Executable Segment flags=0x1
+Page size=4096
+CDHash=092a77ceadf38314b9b9bf52716c4a4b53673817
+Signature size=9044
+Authority=Developer ID Application: Martin Riedl (KU3N25YGLU)
+Authority=Developer ID Certification Authority
+Authority=Apple Root CA
+Timestamp=Nov 20, 2026 at 8:34:08 PM
+Info.plist=not bound
+TeamIdentifier=KU3N25YGLU
+Runtime Version=12.3.0
+Sealed Resources=none
+Internal requirements count=1 size=168

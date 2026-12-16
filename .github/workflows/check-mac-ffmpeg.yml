@@ -23,5 +23,7 @@ jobs:
           enable-cache: true   # 依存キャッシュ（キーは OS・uv.lock から自動生成。#213）
       - run: uv python install 3.14
       - run: uv sync
+      # --negative-control: ad-hoc で署名し直したコピーが弾かれることも確かめる（要件式が
+      # 実物の codesign で効いていることの対照）
       - name: Download ffmpeg from the mirror and check signature and smoke
-        run: uv run python scripts/check_mac_ffmpeg.py --download
+        run: uv run python scripts/check_mac_ffmpeg.py --download --negative-control

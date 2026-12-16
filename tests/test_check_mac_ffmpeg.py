@@ -104,6 +104,14 @@ DEFAULTS: dict[str, Reply] = {
     "probe_flac": (0, "flac\n", ""),
     "ass_plain": (0, FRAMES_PLAIN, ""),
     "ass_sub": (0, FRAMES_SUB, FONTSELECT_OK + "\n"),
+    # 対照（`--negative-control`）: ad-hoc で署名し直したコピーは要件式で弾かれる
+    "sign": (0, "", ""),
+    "verify_adhoc": (
+        3,
+        "",
+        "test-requirement: code failed to satisfy specified code requirement(s)\n",
+    ),
+    "dv_adhoc": (0, "", dv_stderr(None)),
 }
 
 
@@ -111,7 +119,12 @@ def classify(argv: list[str]) -> str:
     """argv がどの手順の呼び出しかを返す。"""
     exe = os.path.basename(argv[0])
     if exe == "codesign":
-        return "verify" if "--verify" in argv else "dv"
+        if "--sign" in argv:
+            return "sign"
+        key = "verify" if "--verify" in argv else "dv"
+        if os.path.basename(argv[-1]).startswith("adhoc-"):
+            key += "_adhoc"
+        return key
     if exe == "lipo":
         return "lipo"
     if exe == "otool":
@@ -139,7 +152,7 @@ class Harness:
     def run(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         key = classify(argv)
         self.calls.append((key, list(argv)))
-        if key in ("verify", "dv"):
+        if key.startswith(("verify", "dv", "sign")):
             self.events.append("codesign")
         reply = self.replies[key]
         rc, out, err = reply(argv) if callable(reply) else reply
@@ -770,3 +783,111 @@ def test_k19_smoke_argv(workdir: str) -> None:
             "-",
         ]
     ]
+
+
+# --- 実物の codesign -dv の出力（2026-12-16 のリリースのドライランのログから） --------
+
+_MR_DATA = Path(__file__).parent / "data" / "martin_riedl_arm64_9.1"
+
+
+@pytest.mark.parametrize("tool", ["ffmpeg", "ffprobe"])
+def test_real_codesign_dv_output_passes_signature_check(
+    tool: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """実物の `codesign -dv --verbose=4` の出力（stderr）から Team ID を読み、通す。
+
+    出力は GitHub Actions の macos-latest（arm64）で `check_mac_ffmpeg.py` が
+    ログに出した行（run 49719152467）。
+    """
+    text = (_MR_DATA / f"codesign_dv_{tool}.txt").read_text(encoding="utf-8")
+    assert "Authority=Developer ID Application: Martin Riedl (KU3N25YGLU)" in text
+    assert cmf.parse_team_id(text) == TEAM
+    h = Harness(dv=(0, "", text))
+    assert cmf.check_signature(f"/x/{tool}", TEAM, h.run) == TEAM
+    # 別の Team ID を期待すれば、同じ実物の出力でも落ちる
+    with pytest.raises(cmf.CheckError):
+        cmf.check_signature(f"/x/{tool}", "AAAAAAAAAA", Harness(dv=(0, "", text)).run)
+
+
+# --- otool -l の LC_BUILD_VERSION の塊をログに出す ---------------------------
+
+
+def test_build_version_block_is_the_load_command_only() -> None:
+    text = otool_out("12.0") + "Load command 9\n      cmd LC_MAIN\n  cmdsize 24\n"
+    block = cmf.build_version_block(text)
+    assert block[0] == "Load command 8"
+    assert block[1].strip() == "cmd LC_BUILD_VERSION"
+    assert "    minos 12.0" in block
+    assert "      sdk 12.3" in block
+    assert not any("LC_MAIN" in ln or "Load command 9" in ln for ln in block)
+    assert not any("LC_SEGMENT_64" in ln for ln in block)
+    assert cmf.build_version_block(otool_out(None)) == []
+
+
+def test_otool_build_version_is_logged(
+    bin_dir: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert run_main(Harness(), bin_dir, tmp_path) == 0
+    out = capsys.readouterr().out
+    for name in ("ffmpeg", "ffprobe"):
+        assert f"[check] {name}: otool: Load command 8" in out
+        assert f"[check] {name}: otool:     minos 12.0" in out
+        assert f"[check] {name}: otool:       sdk 12.3" in out
+
+
+# --- 対照: ad-hoc で署名し直したコピーは要件式で弾かれる（--negative-control） -------
+
+
+def _with_binaries(bin_dir: str) -> str:
+    for tool in ("ffmpeg", "ffprobe"):
+        Path(bin_dir, tool).write_bytes(b"binary-" + tool.encode())
+    return bin_dir
+
+
+def test_negative_control_passes_when_adhoc_copy_is_rejected(
+    bin_dir: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    h = Harness()
+    rc = run_main(h, _with_binaries(bin_dir), tmp_path, args=("--negative-control",))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[check] 対照: ad-hoc の署名は弾かれた" in out
+    copy = os.path.join("work", "adhoc-ffmpeg")
+    assert h.argvs("sign") == [["codesign", "--force", "--sign", "-", copy]]
+    assert Path(copy).read_bytes() == b"binary-ffmpeg"
+    (verify,) = h.argvs("verify_adhoc")
+    assert verify[-1] == copy
+    assert any(
+        a.startswith("-R=") and f'certificate leaf[subject.OU] = "{TEAM}"' in a
+        for a in verify
+    )
+    # 対照は本物の検査の後、スモークの前
+    keys = h.keys_called()
+    assert keys.index("sign") > max(i for i, k in enumerate(keys) if k == "otool")
+    assert keys.index("sign") < keys.index("version")
+
+
+def test_negative_control_fails_when_adhoc_copy_passes(
+    bin_dir: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    h = Harness(verify_adhoc=(0, "", ""), dv_adhoc=(0, "", dv_stderr()))
+    rc = run_main(h, _with_binaries(bin_dir), tmp_path, args=("--negative-control",))
+    assert rc == 1
+    assert "要件式を通った" in errors(capsys)
+    assert h.argvs("version") == []
+
+
+def test_negative_control_fails_when_adhoc_signing_fails(
+    bin_dir: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    h = Harness(sign=(1, "", "codesign: something broke\n"))
+    rc = run_main(h, _with_binaries(bin_dir), tmp_path, args=("--negative-control",))
+    assert rc == 1
+    assert "something broke" in errors(capsys)
+
+
+def test_negative_control_is_off_by_default(bin_dir: str, tmp_path: Path) -> None:
+    h = Harness()
+    assert run_main(h, bin_dir, tmp_path) == 0
+    assert h.argvs("sign") == []
+    assert h.argvs("verify_adhoc") == []

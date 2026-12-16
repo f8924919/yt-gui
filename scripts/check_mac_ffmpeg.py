@@ -18,6 +18,7 @@ import os
 import platform
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,6 +92,25 @@ def parse_minos(text: str) -> tuple[int, ...] | None:
     return None
 
 
+def build_version_block(text: str) -> list[str]:
+    """`otool -l` の出力のうち、LC_BUILD_VERSION のロードコマンドの行（ログ用）。
+
+    直前の `Load command N` の行から、次の `Load command` の行の手前まで。無ければ空。
+    """
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if line.strip() != "cmd LC_BUILD_VERSION":
+            continue
+        start = i - 1 if i > 0 and lines[i - 1].startswith("Load command") else i
+        block = [lines[start]] if start < i else []
+        for ln in lines[i:]:
+            if ln.startswith("Load command"):
+                break
+            block.append(ln)
+        return block
+    return []
+
+
 # --- 検査 ------------------------------------------------------------------
 
 
@@ -134,6 +154,8 @@ def check_arch(path: str, run: Run) -> None:
 def check_minos(path: str, run: Run) -> tuple[int, ...]:
     name = os.path.basename(path)
     r = run(["otool", "-l", path])
+    for line in build_version_block(r.stdout):
+        print(f"[check] {name}: otool: {line}")
     minos = parse_minos(r.stdout)
     if minos is None:
         raise CheckError(f"{name}: LC_BUILD_VERSION の minos を読めない")
@@ -146,6 +168,27 @@ def check_minos(path: str, run: Run) -> tuple[int, ...]:
             f"{name}: 最低の macOS が {ver}（アプリの下限 12.0 より新しい）"
         )
     return minos
+
+
+def negative_control(path: str, team_id: str, workdir: str, run: Run) -> None:
+    """ad-hoc で署名し直したコピーが、署名の検査で弾かれることを確かめる（対照）。
+
+    `codesign --verify` だけでは ad-hoc の署名も通るので、要件式が実物の codesign で
+    効いていることを毎回確かめる。コピーが通ったら、検査が何も見ていないとして失敗。
+    """
+    copy = os.path.join(workdir, "adhoc-" + os.path.basename(path))
+    shutil.copyfile(path, copy)
+    r = run(["codesign", "--force", "--sign", "-", copy])
+    if r.returncode != 0:
+        raise CheckError(f"対照: ad-hoc の署名を付けられない（{_tail(r.stderr)}）")
+    try:
+        check_signature(copy, team_id, run)
+    except CheckError as e:
+        print(f"[check] 対照: ad-hoc の署名は弾かれた（{e}）")
+        return
+    raise CheckError(
+        "対照: ad-hoc で署名し直したコピーが要件式を通った（検査が効いていない）"
+    )
 
 
 # --- スモーク ---------------------------------------------------------------
@@ -303,6 +346,11 @@ def _check(
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", default=os.path.join(db.BIN_DIR, "ffmpeg"))
     parser.add_argument("--download", action="store_true")
+    parser.add_argument(
+        "--negative-control",
+        action="store_true",
+        help="ad-hoc で署名し直したコピーが弾かれることも確かめる（PR の確認で使う）",
+    )
     args = parser.parse_args(argv)
 
     check_runner(machine)
@@ -319,11 +367,17 @@ def _check(
         print(f"[check] {name}: arm64 のみ")
         minos = check_minos(path, run)
         print(f"[check] {name}: minos {'.'.join(map(str, minos))}")
+
+    def in_workdir(wd: str) -> None:
+        if args.negative_control:
+            negative_control(paths[0], team_id, wd, run)
+        smoke(paths[0], paths[1], wd, run)
+
     if workdir is not None:
-        smoke(paths[0], paths[1], workdir, run)
+        in_workdir(workdir)
     else:
         with tempfile.TemporaryDirectory() as tmp:
-            smoke(paths[0], paths[1], tmp, run)
+            in_workdir(tmp)
 
 
 def main(

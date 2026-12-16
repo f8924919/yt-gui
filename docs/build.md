@@ -277,6 +277,7 @@ macOS arm64 の ffmpeg / ffprobe（`ffmpeg-mac.arm64`）は ffmpeg.martin-riedl.
 - **PR**: `.github/workflows/check-mac-ffmpeg.yml` を、`bin/pins.json`・`scripts/check_mac_ffmpeg.py`・`scripts/download_binaries.py`・このワークフロー自身を変える PR と、`workflow_dispatch` で走らせる（`macos-latest`）。
   - `download_binaries.download_ffmpeg()`（ビルドと同じ取得と sha256 の照合）でミラーから ffmpeg / ffprobe を取得してから、確かめる。
   - 自動のピン更新の PR も `PIN_UPDATE_TOKEN` で作るので、この確認が走る。署名の合わないビルドを、マージの前に止める（ユーザー確認）。
+  - PR では `--negative-control` も付ける。ffmpeg のコピーを ad-hoc で署名し直し、同じ署名の検査で**弾かれる**ことを確かめる。要件式が実物の `codesign` で効いていることの対照で、コピーが通ったら失敗にする（テストは偽物の `codesign` で動くので、ここでしか確かめられない）。
 - **リリースのビルド**: `release.yml` の macOS arm64 のビルドで、`download_binaries.py` の直後・PyInstaller の前に走らせる。
   - PyInstaller は同梱するバイナリに ad-hoc の署名を付け直す（`yt-gui.spec` の `codesign_identity=None`）。配布元の署名を確かめられるのは、この位置だけ。
 
@@ -291,7 +292,7 @@ macOS arm64 の ffmpeg / ffprobe（`ffmpeg-mac.arm64`）は ffmpeg.martin-riedl.
   - `codesign -dv --verbose=4` の出力（**標準エラー**に出る）はログに出し、`TeamIdentifier=` が台帳と一致することも確かめる。
 - **バイナリの性質**: 自動追従で、気づかずに対応 OS を外れるのを防ぐ。osxexperts 版は minos 13.0 だった。
   - `lipo -archs` が `arm64` だけであること。
-  - `LC_BUILD_VERSION` の minos（`otool -l` で読む）が、アプリの対応する最低の macOS（12.0。[spec/overview.md](spec/overview.md)）以下であること。
+  - `LC_BUILD_VERSION` の minos（`otool -l` で読む）が、アプリの対応する最低の macOS（12.0。[spec/overview.md](spec/overview.md)）以下であること。`otool -l` の `LC_BUILD_VERSION` の塊はログに出す。
 - **スモーク**: 入力は lavfi で作る。
   - `ffmpeg -version` の出力が `ffmpeg version` を含む。
   - MP4（`-c:v libx264 -c:a aac`）: 出力を ffprobe で読み、映像が `h264`、音声が `aac`。
@@ -299,7 +300,7 @@ macOS arm64 の ffmpeg / ffprobe（`ffmpeg-mac.arm64`）は ffmpeg.martin-riedl.
   - FLAC: 出力が `flac`。
   - `ass=`: アプリと同じく `Hiragino Sans` の日本語の文字列を大きく描く .ass をその場で書く。同じ入力の 1 フレームを、字幕ありとなしで `framemd5` に出し、両者が違うことを求める。
     - libass はフォントや fontconfig の設定が見つからなくても、警告を出すだけで終了コード 0 になることがある。終了コードと出力の有無だけでは、描かれていないことを見逃す。
-    - 標準エラーに `Fontconfig error` または `fontselect: failed` が出たら失敗にする。
+    - 標準エラーに `Fontconfig error` または `fontselect: failed` が出たら失敗にする。どの書体が選ばれたか（`fontselect:` の行）はログに出す。
 - **失敗したとき**: どれか 1 つでも失敗したら、原因を標準エラーに出し、非 0 で終わる。
 - **ログ**: 各検査の実行と、Team ID・minos の実際の値をログに出す。
 
