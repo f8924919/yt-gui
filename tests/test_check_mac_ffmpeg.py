@@ -891,3 +891,24 @@ def test_negative_control_is_off_by_default(bin_dir: str, tmp_path: Path) -> Non
     assert run_main(h, bin_dir, tmp_path) == 0
     assert h.argvs("sign") == []
     assert h.argvs("verify_adhoc") == []
+
+
+@pytest.mark.parametrize("tool", ["ffmpeg", "ffprobe"])
+def test_real_otool_build_version_passes_minos_check(
+    tool: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """実物の `otool -l` の LC_BUILD_VERSION の塊から minos を読み、下限の検査を通す。
+
+    塊は GitHub Actions の macos-latest（arm64）で `check_mac_ffmpeg.py` がログに
+    出した行（run 49720321336）。
+    """
+    text = (_MR_DATA / f"otool_l_build_version_{tool}.txt").read_text(encoding="utf-8")
+    assert cmf.parse_minos(text) == (12, 0)
+    assert cmf.build_version_block(text) == text.splitlines()
+    h = Harness(otool=(0, text, ""))
+    assert cmf.check_minos(f"/x/{tool}", h.run) == (12, 0)
+    # 下限を 11.0 に下げれば、同じ実物でも落ちる（値を本当に比べている）
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cmf, "MIN_MACOS", (11, 0))
+        with pytest.raises(cmf.CheckError):
+            cmf.check_minos(f"/x/{tool}", Harness(otool=(0, text, "")).run)

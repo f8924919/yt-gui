@@ -9,14 +9,14 @@
 
 ## 進捗
 
-- [ ] C1 入手元の根拠 — 証跡: research の「追記（2026-12-16・#430）」に Windows で読んだ値を記入済み。macOS の実物の `codesign -dv` は `tests/data/martin_riedl_arm64_9.1/codesign_dv_*.txt`（run 49719152467）。research への反映と `otool -l` の実物は PR の check-mac-ffmpeg の後
+- [x] C1 入手元の根拠 — 証跡: research の「追記（2026-12-16・#430）」。Windows で読んだ値に加え、macOS の実物（`codesign -dv` は run 49719152467、`otool -l` は run 49720321336）の行を引用
 - [x] C2 ピンの差し替え — 証跡: 下の「ミラーの作成とピンの差し替え」。`3a6a32c`
 - [x] C3 自動追従 — 証跡: `tests/test_refresh_pins.py` の `test_arm64_*`・`test_run_*`・`test_main_writes_pins_json_when_arm64_is_taken`。実物の配布元に対して書き込みなしで 1 回実行し「変更なし」（下の記録）
 - [x] C4 失敗の扱い — 証跡: `test_arm64_failure_skips_arm64_with_one_single_line_alert`（28 ケース）・`test_run_arm64_failure_writes_alert_and_still_refreshes`・`test_run_arm64_alert_survives_refresh_failure`・`tests/test_update_binaries_workflow.py`（ステップ名 `Fail if pins need attention`）
 - [ ] C5 osxexperts に依存しない — 証跡: 検査・フィクスチャ・テストは削除済み（`408e8c9`）。通信先は `test_run_talks_only_to_martin_riedl`。grep の結果は PR 本文。**週次の green はマージ後に main で `workflow_dispatch`**
 - [x] C6 ミラーの点検の分岐 — 証跡: `_verify_of` と 3 か所。`test_verify_of_*`・`test_check_mirrors_*verify*`・`test_mirror_unmirrored_*verify*`・`test_mirror_unmirrored_arm64_zip_*`。変異 5a〜5c
 - [x] C7 ビルドの取得 — 証跡: `test_mac_arm64_zip_verify_*`・`test_mac_arm64_unknown_verify_fails_before_any_download`・既存の `verify: binary` のテスト。変異 5d
-- [ ] C8 署名の確認とスモーク — 証跡: `tests/test_check_mac_ffmpeg.py`・`tests/test_release_workflow.py`。リリースのドライラン run 49719152467 の macos-latest arm64 で全検査が通過（下の記録）。ad-hoc の対照と `otool -l` の実物は PR の check-mac-ffmpeg で
+- [ ] C8 署名の確認とスモーク — 証跡: `tests/test_check_mac_ffmpeg.py`・`tests/test_release_workflow.py`。リリースのドライラン run 49719152467 の macos-latest arm64 で全検査が通過（下の記録）。`otool -l` の実物は run 49720321336（`test_real_otool_build_version_passes_minos_check`）。ad-hoc の対照は PR の check-mac-ffmpeg で
 - [x] C9 GPL の対応ソースの案内 — 証跡: `test_third_party_notices_ffmpeg_mac_arm64_points_to_martin_riedl`・`test_mirror_body_mac_arm64_points_to_martin_riedl`。実物のミラー `bin-ffmpeg-mac-arm64-9.1-71a65bb5` の本文も同じ
 - [x] C10 PR 本文のまとめ — 証跡: `test_build_summary_*`（全文で比べる）・`refresh_ffmpeg_mac` の `arm_note` のテスト
 - [ ] C11 docs — 証跡: build.md・research は設計として更新済み。grep の結果は PR 本文
@@ -72,6 +72,7 @@
     - スモークは version・mp4・mp3・flac・ass のすべてが OK。
     - `fontselect: (Hiragino Sans, 400, 0) -> /System/Library/Fonts/ヒラギノ角ゴシック W4.ttc, -1, HiraginoSans-W4`
   - `codesign -dv` の行をフィクスチャ `tests/data/martin_riedl_arm64_9.1/codesign_dv_*.txt` に保存した（ログの接頭辞を除いた行そのもの）。
+- **2 回目のリリースのドライラン**（run 49720321336・`635fa3e`）: 全ジョブが success。`otool -l` の `LC_BUILD_VERSION` の塊（`minos 12.0`・`sdk 12.3`）を `tests/data/martin_riedl_arm64_9.1/otool_l_build_version_*.txt` に保存した。
 
 ## 証跡（2026-12-16）
 
@@ -173,7 +174,7 @@
 
 ## 次にやること
 
-1. `/verify-gate` → PR（PR で check-mac-ffmpeg が走る。ad-hoc の対照の結果と `otool -l` の実物を確かめ、`otool -l` はフィクスチャとテストに足す。C1 の research に macOS の実物の値を足す）
+1. `/verify-gate` → PR（PR で check-mac-ffmpeg が走る。ad-hoc の対照が弾かれたことをログで確かめる）
 2. マージ後: main で update-binaries を `workflow_dispatch` し green を確かめる（C5）→ `/finish-task`
 
 訂正ログ: 0 件
