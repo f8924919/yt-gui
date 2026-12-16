@@ -1,7 +1,7 @@
 # macOS arm64 の ffmpeg の入手元を osxexperts.net から切り替える
 
 > Issue: [#430](https://github.com/f8924919/yt-gui/issues/430)
-> ステータス: 完了（PR #432。C5 の週次の green はマージ後に main で確かめる）
+> ステータス: 完了（PR #432。C5 はマージ後に main で確かめた）
 > ブランチ: `feature/430-arm64-ffmpeg-source`
 > 基点: `90126c1`
 
@@ -13,7 +13,7 @@
 - [x] C2 ピンの差し替え — 証跡: 下の「ミラーの作成とピンの差し替え」。`3a6a32c`
 - [x] C3 自動追従 — 証跡: `tests/test_refresh_pins.py` の `test_arm64_*`・`test_run_*`。run()・main() を通すテスト（`test_run_takes_arm64_into_a_copy_and_reports_it_first`・`test_run_takes_arm64_version_up`・`test_main_writes_pins_json_when_arm64_is_taken`）で arm64 のエントリ全体と PR 本文の行を期待値で比べる（`50c2af9`）。実物の配布元に対して書き込みなしで 1 回実行し「変更なし」（下の記録）
 - [x] C4 失敗の扱い — 証跡: 原因 29 種（`_FAIL_CASES`。接続失敗・タイムアウト・zip の取得の失敗を含む）ごとの警告文の全文の表 `_FAIL_REASONS` で、`test_arm64_failure_skips_arm64_with_one_single_line_alert`・`test_run_each_arm64_failure_writes_its_alert_and_still_refreshes`（(1)(2)）・`test_run_each_arm64_failure_alert_survives_refresh_failure`（(3)）。取り直しは `test_arm64_connection_failure_is_retried_then_alerted`（`50c2af9`・`68d88c3`・`b5f9912`）・`tests/test_update_binaries_workflow.py`（ステップ名 `Fail if pins need attention`）
-- [ ] C5 osxexperts に依存しない — 証跡: 検査・フィクスチャ・テストは削除済み（`408e8c9`）。通信先は `test_run_talks_only_to_martin_riedl`。grep の結果は PR #432 の本文（`scripts/`・`.github/`・`bin/pins.json` は 0 件、`tests/` の 6 行は「含まない」の assert）。**週次の green はマージ後に main で `workflow_dispatch`**
+- [x] C5 osxexperts に依存しない — 証跡: 検査・フィクスチャ・テストは削除済み（`408e8c9`）。通信先は `test_run_talks_only_to_martin_riedl`。grep の結果は PR #432 の本文（`scripts/`・`.github/`・`bin/pins.json` は 0 件、`tests/` の 6 行は「含まない」の assert）。マージ後に main で `workflow_dispatch` した update-binaries（run 49728517538・`0e9fb94`）が success。arm64 は `ffmpeg-mac arm64: 9.1（1795207104_9.1。変更なし・martin-riedl.de）`、警告 0 件、ピンの差分なしで PR は作られなかった
 - [x] C6 ミラーの点検の分岐 — 証跡: `_verify_of` と 3 か所。`test_verify_of_*`・`test_check_mirrors_*verify*`・`test_mirror_unmirrored_*verify*`・`test_mirror_unmirrored_arm64_zip_*`。変異 5a〜5c
 - [x] C7 ビルドの取得 — 証跡: `test_mac_arm64_zip_verify_*`・`test_mac_arm64_unknown_verify_fails_before_any_download`・既存の `verify: binary` のテスト。変異 5d
 - [x] C8 署名の確認とスモーク — 証跡: `tests/test_check_mac_ffmpeg.py`・`tests/test_release_workflow.py`。リリースのドライラン run 49719152467 の macos-latest arm64 で全検査が通過（下の記録）。`otool -l` の実物は run 49720321336（`test_real_otool_build_version_passes_minos_check`）。ad-hoc の対照は PR #432 の check-mac-ffmpeg（run 49725999678・`4f06bdb`）で「`[check] 対照: ad-hoc の署名は弾かれた（adhoc-ffmpeg: 署名が要件を満たさない（test-requirement: code failed to satisfy specified code requirement(s)））`」（下の記録）
@@ -201,6 +201,6 @@ PR #432 の CodeQL が、テストの `"https://ffmpeg.martin-riedl.de/" in text
 
 ## 次にやること
 
-1. マージ後: main で update-binaries を `workflow_dispatch` し green を確かめる（C5）→ `/finish-task`
+（なし。マージ後の C5 の確認と `/finish-task` は 2026-12-16 に済んだ）
 
 訂正ログ: 0 件

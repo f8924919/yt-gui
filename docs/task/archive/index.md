@@ -235,7 +235,7 @@
 **同梱バイナリのミラー（#419）**: [419-mirror-binaries-release.md](419-mirror-binaries-release.md)。#418 のドライランで evermeet.cx が `Retry-After: 86400` の 429 を返した件と、BtbN の古いタグの削除への対策。**申し送り**: 初回の移行は手元から行い、osxexperts.net が手元のマシン（IPv6 は Cloudflare 経由）にも 429 を返した。名前解決を IPv4 に限ると通ったが、IPv6 が原因かは切り分けていない。手元から `--mirror-only` を実行して osxexperts で止まったら、時間を置くか IPv4 で実行し直す（タスクメモの「初回の移行の記録」）。マージ後の最初の週次の実行で、点検が警告なしで通ること・取得が走らないことを確かめる。
 
 **入手元の切り替え（#430）**: [430-arm64-ffmpeg-source.md](430-arm64-ffmpeg-source.md)。osxexperts.net が 2026-11 末から 404 / 503、12/5 ごろから名前解決できなくなった件への対応。#412 の古さの検知は外し、arm64 も自動追従にした。**申し送り**:
-- マージ時点では、ピン更新のワークフロー（`update-binaries.yml`）を新しい arm64 の追従でランナーから動かしていない（PR の作成先が main に固定でブランチから試せない）。マージ後に main で 1 回手動実行し、arm64 が「変更なし」で警告 0 件になることを確かめる（C5）。
+- マージ後に main で `update-binaries.yml` を手動実行し（run 49728517538）、arm64 が「変更なし」・警告 0 件で通ることを確かめた（C5。2026-12-16）。
 - ランナーから `.sha256` と zip を取る経路は、新しいビルドが出た週に初めて通る。その週の PR で check-mac-ffmpeg が green になるかを見る。
 - 旧ミラー `bin-ffmpeg-mac-arm64-9.1-b7f34412`（osxexperts 由来）は消していない。直近 3 版の削除は main の週次で働く。
 - 公証（notarization）は確かめていない（[#39](https://github.com/f8924919/yt-gui/issues/39) の範囲）。
