@@ -2183,6 +2183,16 @@ def _case_pin_tool_swapped(w, pin):
     pin["ffmpeg"]["upstream_url"] = _mr_url(_ARM_ID, "9.1", "ffprobe")
 
 
+def _case_pin_relative(w, pin):
+    """ホストの無い（相対の）upstream_url は、版ごとの URL の形として認めない。
+
+    Location の正規表現はホストを省いた形も受けるので、ピンの側はホストまで見る。
+    """
+    pin["ffmpeg"]["upstream_url"] = pin["ffmpeg"]["upstream_url"].removeprefix(
+        "https://ffmpeg.martin-riedl.de"
+    )
+
+
 def _case_sha_file_404(w, pin):
     base = _mr_url(1799999999, "9.1", "ffprobe")
     w.texts[base + ".sha256"] = [_http_error(base + ".sha256", 404)]
@@ -2249,6 +2259,7 @@ _FAIL_CASES = {
     "pin_ids_differ": _case_pin_ids_differ,
     "pin_other_host": _case_pin_other_host,
     "pin_tool_swapped": _case_pin_tool_swapped,
+    "pin_relative": _case_pin_relative,
     "sha_file_404": _case_sha_file_404,
     "sha_file_short": _case_sha_file_short,
     "sha_file_wrong_name": _case_sha_file_wrong_name,
@@ -2496,6 +2507,30 @@ def _redirect_server(monkeypatch):
     yield f"http://127.0.0.1:{server.server_address[1]}"
     server.shutdown()
     server.server_close()
+
+
+def test_fetch_verified_checks_sha256_of_the_download(monkeypatch, tmp_path):
+    """`_fetch_verified` は取得物の sha256 を期待値と照合する（合わなければ例外）。
+
+    他のテストは `_fetch_verified` を偽物にするので、照合そのものはここで見る。
+    取得（`db._download_retrying`）だけを偽物にし、渡された `check` を実際に通す。
+    """
+    calls = []
+
+    def fake_retrying(url, dest, label, *, check=None, **_kw):
+        calls.append(url)
+        with open(dest, "wb") as f:
+            f.write(b"zip-bytes")
+        if check is not None:
+            check()
+
+    monkeypatch.setattr(refresh_pins.db, "_download_retrying", fake_retrying)
+    dest = str(tmp_path / "ffmpeg.zip")
+    url = "https://ffmpeg.martin-riedl.de/download/macos/arm64/1_9.1/ffmpeg.zip"
+    refresh_pins._fetch_verified(url, dest, _sha(b"zip-bytes"), "label")
+    with pytest.raises(RuntimeError):
+        refresh_pins._fetch_verified(url, dest, "0" * 64, "label")
+    assert calls == [url, url]
 
 
 def test_http_location_returns_307_without_following(_redirect_server):
