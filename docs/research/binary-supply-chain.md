@@ -98,10 +98,28 @@ GitHub package ではないため Dependabot は直接使えない。現実解�
 2. **上流公開のチェックサムと照合** — BtbN は各 zip の隣に `.sha256`、Deno は `*.sha256sum` を同梱。
 3. **チェックサムが無い場合**（evermeet.cx / johnvansickle.com）— TOFU（Trust On First Use）を運用で補完する。
    別ネットワーク／別時刻での再取得一致確認、`ffmpeg -version` のビルド情報突き合わせなど複数経路で確認する。
-   - **追記（2026-07-20・#272）**: johnvansickle.com は Linux ffmpeg の取得元としては廃止した（BtbN の不変 `autobuild-*` タグへ移行）。本項の TOFU 運用が現在も該当するのは evermeet.cx / osxexperts.net（macOS）のみ。
+   - **追記（2026-07-20・#272）**: johnvansickle.com は Linux ffmpeg の取得元としては廃止した（BtbN の不変 `autobuild-*` タグへ移行）。本項の TOFU 運用が現在も該当するのは evermeet.cx / osxexperts.net（macOS）のみ（2026-12-16 に arm64 を martin-riedl.de へ移したので、以後は evermeet.cx のみ。#430）。
    - macOS arm64 の ffmpeg は後日 osxexperts.net（evermeet と同一作者の Apple Silicon 静的ビルド）を追加した（[#42](https://github.com/f8924919/yt-gui/issues/42)）。同サイトは**展開後バイナリ**の sha256 をページ上で公開するため、台帳には zip ではなく展開後バイナリのハッシュを登録し（`ffmpeg-mac.arm64.verify = "binary"`）、展開後に照合する。API・署名サイドカーが無いため週次自動追従の対象外とし、更新はページの公開値を人手で確認する。
-   - **追記（2026-11-28・#412）**: osxexperts は新版の公開時に旧版の zip を消すため、ミラー（#419）の前は、ピンが古いままだとリリースビルドが 404 で壊れた（v0.8.1 で発生）。再ピンは引き続き人手だが、**古さは週次で検知してワークフローを失敗させる**。検査はページ上の表示とピンの一致を見るだけで、zip の中身の真正性は人がページの公開 sha256 で確認する。詳細（判定条件・知らせ方）の正本は [build.md](../build.md)「macOS arm64 のピンの古さの検知」。
+   - **追記（2026-11-28・#412）**: osxexperts は新版の公開時に旧版の zip を消すため、ミラー（#419）の前は、ピンが古いままだとリリースビルドが 404 で壊れた（v0.8.1 で発生）。再ピンは引き続き人手だが、**古さは週次で検知してワークフローを失敗させる**。検査はページ上の表示とピンの一致を見るだけで、zip の中身の真正性は人がページの公開 sha256 で確認する。この検査は #430 で入手元を切り替えたときに外した（自動追従に置き換えた。下の 2026-12-16 の追記）。
    - **追記（2026-12-02・#419）**: ffmpeg はピン更新のときに一度だけ配布元から取得して真正性を確かめ、このリポジトリの Release（prerelease）にミラーする。ビルドはミラーだけから取得して sha256 を照合し、配布元へはアクセスしない（evermeet.cx が GitHub のランナーに 24 時間の 429 を返したため）。真正性の確立（本節の優先順位）は、ミラーに置く前のピン更新の時点で行う点は変わらない。詳細の正本は [build.md](../build.md)「同梱バイナリのミラー」。
+   - **追記（2026-12-16・#430）: macOS arm64 の入手元を ffmpeg.martin-riedl.de へ切り替えた。**
+
+     **osxexperts.net をやめた理由**: 2026-11-29 に zip が 404 / 503 を返し始め（[ryanbarnal/dupesort#14](https://github.com/ryanbarnal/dupesort/pull/14)）、12/5 ごろにゾーンの A / AAAA が消えて名前解決できなくなった。ドメインの登録は有効（期限 2027-04-16）で、告知は見つからない。
+
+     **新しい入手元**: martin-riedl.de のリリースビルド（スナップショットは使わない）。信頼の根拠は次のとおり（2026-12-16 に取得して確かめた値）。
+
+     - **版ごとの URL**: `https://ffmpeg.martin-riedl.de/download/macos/arm64/<ID>_<版>/{ffmpeg,ffprobe}.zip`。`<ID>` はビルドの作成時刻の Unix 秒。履歴のページ（`/info/history/macos/arm64/release`）の 2022 年の 5.0 まで今も取得でき、新版の公開で旧版が消えることはない。同じ版を ID を変えて作り直すことがある（7.1 は 2 回、5.1.2 は 3 回）。
+     - **最新のビルドの知り方**: `GET /redirect/latest/macos/arm64/release/<tool>.zip` の応答。`307` で、`Location: /download/macos/arm64/1795207104_9.1/ffmpeg.zip` のように相対パスを返す。HEAD は 4 回中 1 回 `404` を返したので使わない。
+     - **公開の sha256**: zip ごとの `<zip>.sha256`。9.1 の中身は次のとおりで、取得した zip から計算した値と一致した。
+       - `ffmpeg.zip.sha256`: `1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1  ffmpeg.zip`
+       - `ffprobe.zip.sha256`: `6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd  ffprobe.zip`
+       同じサイトに置かれているので、これだけでは TOFU と同じ強さ。台帳はこの zip の値で照合する（`verify: zip`。osxexperts の `verify: binary` はやめた）。
+     - **コード署名**: zip の中身は実行ファイル 1 つ（`ffmpeg` / `ffprobe`）で、arm64 専用の Mach-O（cputype `0x100000c`）。署名の CodeDirectory の Team ID は `KU3N25YGLU`。CMS の証明書の鎖は `Developer ID Application: Martin Riedl (KU3N25YGLU)` → `Developer ID Certification Authority (G2)` → `Apple Root CA`。これは Windows で署名の欄を読み出しただけで、暗号的な検証ではない。暗号的な検証は、macOS arm64 のリリースビルドで取得の直後に `codesign --verify --strict` と Team ID の照合で行う（[build.md](../build.md)「macOS arm64 の自動追従と署名の確認」）。同じサイトの sha256 が差し替えられても、Martin Riedl の Developer ID の鍵が無ければ署名は作れないので、TOFU より強い。公証（notarization）は確かめない（配布元のページによると、公証されているのはインストーラ（pkg）だけ）。
+     - **最低の macOS**: `LC_BUILD_VERSION` の minos は 12.0。アプリの対応（macOS 12 以上。[spec/overview.md](../spec/overview.md)）と合う。osxexperts 版は 13.0 で、対応と食い違っていた。動的リンクは `/usr/lib` と `/System/Library/Frameworks` だけ。
+     - **構成**: `versions.txt` の configure の行は `--enable-gpl --enable-version3 --enable-openssl … --enable-libass … --enable-libx264 --enable-libx265 --enable-libmp3lame …`。アプリが使う libx264・aac・libmp3lame・flac・libass の `ass=` がそろう。GPLv3 として配る。
+     - **対応ソースの案内**: FFmpeg のその版のタグと、配布元が公開するビルドスクリプト（`https://git.martin-riedl.de/ffmpeg/build-script`）を示す。配布元は版ごとのビルドスクリプトの commit を示していないので、ビルドスクリプトはリポジトリまでしか指せない。
+
+     **追従**: 版ごとの URL が残り sha256 も機械で読めるので、週次で自動に追う（ビルド単位。作り直しも取り込む）。真正性の確立（本節の優先順位）は、ピン更新の時点の公開 sha256 と、ビルドのたびの署名の確認の二段で行う。詳細の正本は [build.md](../build.md)「macOS arm64 の自動追従と署名の確認」。
 
 つまり **「更新時だけは人＋上流チェックサムで真正性を担保し、以後は台帳のピンで固定」** という二段構えとする。
 

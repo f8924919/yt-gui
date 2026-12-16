@@ -16,6 +16,7 @@
 
 | タスク | ステータス | 概要 | 更新日 |
 |---|---|---|---|
+| [430-arm64-ffmpeg-source.md](430-arm64-ffmpeg-source.md) | 進行中 | macOS arm64 の ffmpeg の入手元を osxexperts.net（停止）から martin-riedl.de へ切り替え、自動追従と署名の確認を入れる（#430） | 2026-12-16 |
 
 <!-- タスク追加時の記入例:
 | [task-slug.md](task-slug.md) | 未着手 | 1 行サマリ | YYYY-MM-DD |
@@ -28,4 +29,3 @@
 | Issue | 概要 | 着手時に読むもの |
 |---|---|---|
 | [#39](https://github.com/f8924919/yt-gui/issues/39) | 配布バイナリのコード署名・公証（Windows Authenticode / macOS 公証） | [build.md](../build.md) |
-| [#430](https://github.com/f8924919/yt-gui/issues/430) | macOS arm64 の ffmpeg の入手元を osxexperts.net（停止）から切り替える。候補は ffmpeg.martin-riedl.de | [build.md](../build.md)「macOS arm64 のピンの古さの検知」・[binary-supply-chain.md](../research/binary-supply-chain.md) |
