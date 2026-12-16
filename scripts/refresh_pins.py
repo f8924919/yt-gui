@@ -1054,7 +1054,12 @@ def _version_tuple(version: str) -> tuple[int, ...]:
 def _mr_read_latest(tool: str, sleep: Callable[[float], None]) -> tuple[int, str]:
     """ツールの最新のリリースビルドの `(ID, 版)` を、Location から読む。"""
     url = _MR_LATEST.format(tool=tool)
-    status, location = _retrying(lambda: _http_location(url), sleep)
+    try:
+        status, location = _retrying(lambda: _http_location(url), sleep)
+    except urllib.error.HTTPError as e:
+        raise _ArmError(
+            f"{tool}: 最新のビルドを問い合わせられない（HTTP {e.code}）"
+        ) from None
     if status != 307:
         raise _ArmError(f"{tool}: 最新のビルドの応答が想定と違う（状態 {status}）")
     if not location:
@@ -1094,7 +1099,7 @@ def _mr_pin_build(arm_pin: dict) -> tuple[int, str]:
         m = _MR_LOCATION_RE.fullmatch(url)
         if m is None or not url.startswith(_MR_HOST + "/") or m.group(3) != tool:
             raise _ArmError(
-                f"ピンの {tool} の upstream_url が martin-riedl.de の版ごとの URL"
+                f"ピンの {tool} の upstream_url が martin-riedl.de の版ごとの URL "
                 "の形ではない"
             )
         found.add((int(m.group(1)), m.group(2)))
@@ -1105,7 +1110,10 @@ def _mr_pin_build(arm_pin: dict) -> tuple[int, str]:
 
 def _mr_sha256(base: str, tool: str, sleep: Callable[[float], None]) -> str:
     """版ごとの URL の隣の `<zip>.sha256` から sha256（小文字）を読む。"""
-    text = _retrying(lambda: _http_text(base + ".sha256"), sleep)
+    try:
+        text = _retrying(lambda: _http_text(base + ".sha256"), sleep)
+    except urllib.error.HTTPError as e:
+        raise _ArmError(f"{tool}: .sha256 を取得できない（HTTP {e.code}）") from None
     m = re.fullmatch(r"([0-9a-fA-F]{64})\s+(\S+)", str(text).strip())
     if m is None or m.group(2) != f"{tool}.zip":
         raise _ArmError(
@@ -1199,6 +1207,9 @@ def refresh_ffmpeg_mac_arm64(
         hint = _RERUN_HINT
         if isinstance(e, urllib.error.HTTPError):
             reason = f"HTTP {e.code}"
+        elif isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
+            # 取り直しても接続できなかった（HTTPError は URLError の下位なので先に扱う）
+            reason = f"接続できない（{type(e).__name__}）"
         elif isinstance(e, _ArmError):
             reason = str(e)
             if isinstance(e, _ArmMirrorError):

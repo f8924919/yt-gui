@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import threading
+import urllib.error
 import zipfile
 from typing import ClassVar
 
@@ -2223,6 +2224,15 @@ def _case_unexpected(w, pin):
     w.answers[_latest_url("ffmpeg")] = [ValueError("secret detail")]
 
 
+def _case_connection_failed(w, pin):
+    # 接続できない（取り直しても直らないまま取り尽くす）
+    w.answers[_latest_url("ffmpeg")] = [urllib.error.URLError("down")]
+
+
+def _case_timeout(w, pin):
+    w.answers[_latest_url("ffmpeg")] = [TimeoutError("slow")]
+
+
 def _case_draft_mirror(w, pin):
     shas = {f"{tool}.zip": w.sha_of(tool, 1799999999, "9.1") for tool in _TOOLS}
     tag = refresh_pins._mirror_tag("mac-arm64", "9.1", shas)
@@ -2267,7 +2277,66 @@ _FAIL_CASES = {
     "http_503_exhausted": _case_503_exhausted,
     "unexpected_exception": _case_unexpected,
     "draft_mirror": _case_draft_mirror,
+    "connection_failed": _case_connection_failed,
+    "timeout": _case_timeout,
 }
+
+# 原因ごとの警告の理由（`arm64 のピンを更新できなかった: <理由>。<再実行の案内>`）。
+# 期待値は設計（docs/build.md「失敗の扱いと知らせ方」）の「絞った値と固定の文言だけ」
+# に照らして決めた。Location の生の文字列や例外の文言は入らない。
+_BAD_PIN = (
+    "ピンの ffmpeg の upstream_url が martin-riedl.de の版ごとの URL の形ではない"
+)
+_BAD_LOC = "ffmpeg: 最新のビルドの Location が想定の形に合わない（状態 307）"
+_BAD_SHA_FILE = "ffmpeg: .sha256 の中身が想定の形（<64 桁の hex>  ffmpeg.zip）ではない"
+_FAIL_REASONS = {
+    "unresolved": "ffmpeg と ffprobe の最新のビルドが、読み直してもそろわない",
+    "sha_mismatch": (
+        "ffmpeg: zip の sha256 が配布元の .sha256 と合わない、または取得に失敗"
+    ),
+    "status_302": "ffmpeg: 最新のビルドの応答が想定と違う（状態 302）",
+    "no_location": "ffmpeg: 最新のビルドの応答に Location が無い（状態 307）",
+    "other_arch": _BAD_LOC,
+    "other_host": _BAD_LOC,
+    "other_tool": (
+        "ffmpeg: 最新のビルドの Location のツール名が問い合わせと違う（状態 307）"
+    ),
+    "protocol_relative": _BAD_LOC,
+    "status_200": "ffmpeg: 最新のビルドの応答が想定と違う（状態 200）",
+    "rollback": (
+        "巻き戻し: 最新のビルドの ID（1700000000）がピンの ID（1795207104）より"
+        "小さい（配布元の誤りか差し替えの疑い）"
+    ),
+    "version_down": "最新のビルドの版（9.0）がピンの版（9.1）より下がる",
+    "same_id_other_version": "ID（1795207104）が同じで版が違う（ピン 9.1 / 最新 9.2）",
+    "pin_other_supplier": _BAD_PIN,
+    "pin_ids_differ": "ピンの ffmpeg と ffprobe の ID と版がそろっていない",
+    "pin_other_host": _BAD_PIN,
+    "pin_tool_swapped": _BAD_PIN,
+    "pin_relative": _BAD_PIN,
+    "sha_file_404": "ffprobe: .sha256 を取得できない（HTTP 404）",
+    "sha_file_short": _BAD_SHA_FILE,
+    "sha_file_wrong_name": _BAD_SHA_FILE,
+    "sha_file_two_lines": _BAD_SHA_FILE,
+    "http_503_exhausted": "ffmpeg: 最新のビルドを問い合わせられない（HTTP 503）",
+    "unexpected_exception": "想定外の例外（ValueError）",
+    "draft_mirror": "ミラーの作成・照合に失敗",
+    "connection_failed": "接続できない（URLError）",
+    "timeout": "接続できない（TimeoutError）",
+}
+
+
+def _expected_alert(case: str) -> str:
+    hint = refresh_pins._RERUN_HINT
+    if case == "draft_mirror":
+        hint += f"。{refresh_pins._MIRROR_HINT}"
+    return f"{refresh_pins._ALERT_ARM64}: {_FAIL_REASONS[case]}。{hint}"
+
+
+def test_fail_reasons_cover_every_case():
+    """期待の表と失敗ケースの一覧が一致する（表の漏れで比べずに通るのを防ぐ）。"""
+    assert set(_FAIL_REASONS) == set(_FAIL_CASES)
+    assert len(_FAIL_CASES) == 26
 
 
 @pytest.mark.parametrize("case", sorted(_FAIL_CASES))
@@ -2286,9 +2355,8 @@ def test_arm64_failure_skips_arm64_with_one_single_line_alert(
     new, status, alerts = w.run(pin, tmp_path)
     assert new == before
     assert status == "ffmpeg-mac arm64: 見送り（警告を参照）"
-    assert len(alerts) == 1, alerts
+    assert alerts == [_expected_alert(case)]
     alert = alerts[0]
-    assert alert.startswith(f"{refresh_pins._ALERT_ARM64}: ")
     assert "\n" not in alert and "\r" not in alert
     assert "evil.example" not in alert and "secret detail" not in alert
     assert w.mirror.writes() == []
@@ -2357,7 +2425,7 @@ def test_arm64_gives_up_after_transient_failures(monkeypatch, tmp_path):
     w = _MrWorld(monkeypatch)
     _case_503_exhausted(w, None)
     _new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
-    assert "HTTP 503" in alerts[0]
+    assert alerts == [_expected_alert("http_503_exhausted")]
     assert w.sleeps == list(refresh_pins._PAGE_RETRY_WAITS)
     assert w.loc_calls.count(_latest_url("ffmpeg")) == len(w.sleeps) + 1
 
@@ -2369,9 +2437,21 @@ def test_arm64_permanent_failure_is_not_retried(monkeypatch, tmp_path):
     w.answers[url] = [_http_error(url, 404)]
     _new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
     assert alerts == [
-        f"{refresh_pins._ALERT_ARM64}: HTTP 404。{refresh_pins._RERUN_HINT}"
+        f"{refresh_pins._ALERT_ARM64}: ffmpeg: 最新のビルドを問い合わせられない"
+        f"（HTTP 404）。{refresh_pins._RERUN_HINT}"
     ]
     assert w.sleeps == []
+
+
+@pytest.mark.parametrize("case", ["connection_failed", "timeout"])
+def test_arm64_connection_failure_is_retried_then_alerted(monkeypatch, tmp_path, case):
+    """接続失敗・タイムアウトは待って取り直し、取り尽くしたら警告にする。"""
+    w = _MrWorld(monkeypatch)
+    _FAIL_CASES[case](w, None)
+    _new, _status, alerts = w.run(_arm_pin_91(), tmp_path)
+    assert alerts == [_expected_alert(case)]
+    assert w.sleeps == list(refresh_pins._PAGE_RETRY_WAITS)
+    assert w.loc_calls.count(_latest_url("ffmpeg")) == len(w.sleeps) + 1
 
 
 def test_arm64_mirror_failure_adds_mirror_hint(monkeypatch, tmp_path):
@@ -2723,6 +2803,29 @@ def test_run_mirror_only_statuses_have_no_arm64_status(monkeypatch, tmp_path):
     assert statuses == ["s"]
 
 
+def _expected_taken(w, id_: int, version: str) -> tuple[dict, str]:
+    """取り込んだときの arm64 のエントリ全体と、状況（変更の一覧）の 1 行。
+
+    もとは `_arm_pin_91()`（1795207104_9.1）。両ツールの url・upstream_url・sha256 が
+    新しくなり、version は最新の版、verify・team_id・source・comment は引き継ぐ。
+    """
+    old = _arm_pin_91()
+    shas = {f"{tool}.zip": w.sha_of(tool, id_, version) for tool in _TOOLS}
+    tag = refresh_pins._mirror_tag("mac-arm64", version, shas)
+    entry = {**old, "version": version}
+    for tool in _TOOLS:
+        entry[tool] = {
+            "url": refresh_pins._mirror_url(tag, f"{tool}.zip"),
+            "sha256": shas[f"{tool}.zip"],
+            "upstream_url": _mr_url(id_, version, tool),
+        }
+    status = (
+        f"ffmpeg-mac arm64: 9.1（{_ARM_ID}_9.1）→ {version}（{id_}_{version}）"
+        f"（martin-riedl.de の .sha256 と照合・{tag}）"
+    )
+    return entry, status
+
+
 def _run_with_world(monkeypatch, tmp_path, pins, w, alerts_out=None, refresh=None):
     order = _stub_run(monkeypatch, refresh=refresh, stub_arm=False)
     result = refresh_pins.run(
@@ -2747,17 +2850,31 @@ def test_run_takes_arm64_into_a_copy_and_reports_it_first(monkeypatch, tmp_path)
     )
     assert pins == before  # もとの pins は書き換えない
     arm = new_pins["ffmpeg-mac"]["arm64"]
-    assert arm["ffmpeg"]["upstream_url"] == _mr_url(1799999999, "9.1", "ffmpeg")
+    entry, status = _expected_taken(w, 1799999999, "9.1")
+    assert arm == entry  # 両ツールの url・upstream_url・sha256。版は 9.1 のまま
     assert got["refresh"]["ffmpeg-mac"]["arm64"] == arm
     assert alerts == []
-    assert changes[0].startswith("ffmpeg-mac arm64: 9.1（")
-    assert changes[1:] == ["deno: 1 → 2"]
+    assert changes == [status, "deno: 1 → 2"]
     assert statuses[0] == changes[0]
     assert statuses[1:] == ["deno の状況"]
     # R6: arm64 の追従は x86_64 や他のコンポーネントを書き換えない
     assert new_pins["ffmpeg-mac"]["x86_64"] == before["ffmpeg-mac"]["x86_64"]
     for key in ("deno", "ffmpeg-win", "ffmpeg-linux"):
         assert new_pins[key] == before[key]
+
+
+def test_run_takes_arm64_version_up(monkeypatch, tmp_path):
+    """C3 (c): 版が上がったビルドも run() を通して取り込み、version も新しくなる。"""
+    w = _MrWorld(monkeypatch, latest=(1800000000, "9.2"))
+    pins = _pins_for_run()
+    (new_pins, changes, statuses, alerts), _order = _run_with_world(
+        monkeypatch, tmp_path, pins, w
+    )
+    entry, status = _expected_taken(w, 1800000000, "9.2")
+    assert new_pins["ffmpeg-mac"]["arm64"] == entry
+    assert entry["version"] == "9.2"
+    assert alerts == []
+    assert changes[0] == status and statuses[0] == status
 
 
 def test_run_checks_mirrors_with_original_pins(monkeypatch, tmp_path):
@@ -2829,7 +2946,10 @@ def test_run_arm64_failure_writes_alert_and_still_refreshes(monkeypatch, tmp_pat
         alerts_out=str(path),
         refresh=lambda p: ({**p, "deno": {"v": 2}}, ["deno: 1 → 2"], ["deno の状況"]),
     )
-    expected = f"{refresh_pins._ALERT_ARM64}: HTTP 404。{refresh_pins._RERUN_HINT}"
+    expected = (
+        f"{refresh_pins._ALERT_ARM64}: ffmpeg: 最新のビルドを問い合わせられない"
+        f"（HTTP 404）。{refresh_pins._RERUN_HINT}"
+    )
     assert path.read_text(encoding="utf-8") == expected + "\n"
     assert alerts == [expected]
     assert "refresh" in [o[0] for o in order]
@@ -2837,6 +2957,60 @@ def test_run_arm64_failure_writes_alert_and_still_refreshes(monkeypatch, tmp_pat
     assert new_pins["deno"] == {"v": 2}
     assert new_pins["ffmpeg-mac"]["arm64"] == before_arm
     assert statuses[0] == "ffmpeg-mac arm64: 見送り（警告を参照）"
+
+
+def _failing_world(monkeypatch, case):
+    # run() は sleep を渡さないので、取り直しの待ちを 0 にする（実際に待たない）
+    monkeypatch.setattr(refresh_pins, "_PAGE_RETRY_WAITS", (0.0, 0.0))
+    w = _MrWorld(monkeypatch)
+    pins = _pins_for_run()
+    replaced = _FAIL_CASES[case](w, pins["ffmpeg-mac"]["arm64"])
+    if replaced is not None:
+        pins["ffmpeg-mac"]["arm64"] = replaced
+    return w, pins
+
+
+@pytest.mark.parametrize("case", sorted(_FAIL_CASES))
+def test_run_each_arm64_failure_writes_its_alert_and_still_refreshes(
+    monkeypatch, tmp_path, case
+):
+    """C4 (1)(2): 原因ごとに、警告ファイルにその 1 行が書かれ、他の更新は続く。"""
+    w, pins = _failing_world(monkeypatch, case)
+    before_arm = json.loads(json.dumps(pins["ffmpeg-mac"]["arm64"]))
+    path = tmp_path / "alerts.txt"
+    (new_pins, changes, statuses, alerts), order = _run_with_world(
+        monkeypatch,
+        tmp_path,
+        pins,
+        w,
+        alerts_out=str(path),
+        refresh=lambda p: ({**p, "deno": {"v": 2}}, ["deno: 1 → 2"], ["deno の状況"]),
+    )
+    assert path.read_text(encoding="utf-8") == _expected_alert(case) + "\n"
+    assert alerts == [_expected_alert(case)]
+    assert "refresh" in [o[0] for o in order]
+    assert changes == ["deno: 1 → 2"]
+    assert new_pins["deno"] == {"v": 2}
+    assert new_pins["ffmpeg-mac"]["arm64"] == before_arm
+    assert statuses == ["ffmpeg-mac arm64: 見送り（警告を参照）", "deno の状況"]
+
+
+@pytest.mark.parametrize("case", sorted(_FAIL_CASES))
+def test_run_each_arm64_failure_alert_survives_refresh_failure(
+    monkeypatch, tmp_path, case
+):
+    """C4 (3): 他の配布元の例外で refresh_pins() が止まっても、警告ファイルは残る。"""
+    w, pins = _failing_world(monkeypatch, case)
+    path = tmp_path / "alerts.txt"
+
+    def boom(p):
+        raise RuntimeError("evermeet down")
+
+    with pytest.raises(RuntimeError, match="evermeet down"):
+        _run_with_world(
+            monkeypatch, tmp_path, pins, w, alerts_out=str(path), refresh=boom
+        )
+    assert path.read_text(encoding="utf-8") == _expected_alert(case) + "\n"
 
 
 def test_run_arm64_success_then_refresh_failure_keeps_empty_alerts_file(
@@ -2930,14 +3104,13 @@ def test_main_writes_pins_json_when_arm64_is_taken(monkeypatch, tmp_path):
     )
     assert refresh_pins.main() == 0
     written = json.loads(pins_path.read_text(encoding="utf-8"))
-    for tool in _TOOLS:
-        assert written["ffmpeg-mac"]["arm64"][tool]["upstream_url"] == _mr_url(
-            1799999999, "9.1", tool
-        )
+    entry, status = _expected_taken(w, 1799999999, "9.1")
+    assert written["ffmpeg-mac"]["arm64"] == entry
     assert seen["check_arm"] == _arm_pin_91()  # 点検はもとの pins
     assert written["ffmpeg-mac"]["x86_64"] == _pins_for_run()["ffmpeg-mac"]["x86_64"]
-    body = summary.read_text(encoding="utf-8")
-    assert "ffmpeg-mac arm64: 9.1（" in body
+    # PR 本文: 変更の一覧の行と、全コンポーネントの状況の行の両方に載る
+    body_lines = summary.read_text(encoding="utf-8").splitlines()
+    assert body_lines.count(f"- {status}") == 2
     assert alerts_out.read_bytes() == b""
 
 

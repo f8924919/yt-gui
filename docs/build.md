@@ -70,7 +70,7 @@ python scripts/download_binaries.py --update
 | deno | `deno` | バージョン付きリリースタグ + プラットフォーム別アセット | 上流 `<asset>.zip.sha256sum`（authoritative）と照合 |
 | ffmpeg (Win) | `ffmpeg-win` | BtbN の **n リリースビルド**（日付固定の不変 `autobuild-*` タグのアセット。master ローリング・`latest` タグは不可）を**このリポジトリの Release にミラー**したアセット | zip を取得して sha256 算出。`upstream_url` に BtbN の URL |
 | ffmpeg (mac x86_64) | `ffmpeg-mac.x86_64` | evermeet の versioned zip（ffmpeg / ffprobe 個別）のミラー | `verify: zip`（zip の sha256 を照合）。GPG `.sig` 検証が望ましい |
-| ffmpeg (mac arm64) | `ffmpeg-mac.arm64` | ffmpeg.martin-riedl.de の Apple Silicon 静的ビルド（リリースビルド。版ごとの URL `<ID>_<版>`）のミラー | `verify: zip`（配布元の `<zip>.sha256` と照合）。Developer ID の署名の Team ID（`team_id`）を台帳に置き、macOS arm64 のビルドで確かめる（後述「[macOS arm64 の自動追従と署名の確認](#macos-arm64-の自動追従と署名の確認)」。#430） |
+| ffmpeg (mac arm64) | `ffmpeg-mac.arm64` | ffmpeg.martin-riedl.de の Apple Silicon 静的ビルド（リリースビルド。版ごとの URL `<ID>_<版>`）のミラー | `verify: zip`（配布元の `<zip>.sha256` と照合）。Developer ID の署名の Team ID（`team_id`）を台帳に置き、PR の check-mac-ffmpeg と macOS arm64 のリリースのビルドで確かめる（x86_64・週次の実行では確かめない）（後述「[macOS arm64 の自動追従と署名の確認](#macos-arm64-の自動追従と署名の確認)」。#430） |
 | ffmpeg (Linux) | `ffmpeg-linux` | BtbN の **n リリースビルド**（`linux64-gpl` / `linuxarm64-gpl` tar.xz、arch 別。ffmpeg-win と同一の不変 `autobuild-*` タグ）のミラー | tar.xz を取得して sha256 算出 |
 | danmaku2ass | `danmaku2ass` | git コミット SHA（`ref`） | 内容アドレス性で担保するため **sha256 検証対象外** |
 
@@ -205,7 +205,7 @@ gh attestation verify <ダウンロードしたファイル> --repo f8924919/yt-
 | 項目 | 内容 |
 |---|---|
 | トリガー | `schedule`（週次）+ `workflow_dispatch`（手動） |
-| 検証 | deno は上流 `.sha256sum` と照合。BtbN（win / linux）は最新の不変 `autobuild-*` タグのアセットを、タグの版が変わったときだけ取得し sha256 算出（`latest` ローリングは使わない。win / linux は同一タグ・同一バージョンに揃える）、evermeet（mac x86_64）は info API のサイズ・GPG `.sig` 有無を確認（TOFU）、martin-riedl.de（mac arm64）は最新のリリースビルドを `<zip>.sha256` と照合（署名はリリースのビルドで確かめる） |
+| 検証 | deno は上流 `.sha256sum` と照合。BtbN（win / linux）は最新の不変 `autobuild-*` タグのアセットを、タグの版が変わったときだけ取得し sha256 算出（`latest` ローリングは使わない。win / linux は同一タグ・同一バージョンに揃える）、evermeet（mac x86_64）は info API のサイズ・GPG `.sig` 有無を確認（TOFU）、martin-riedl.de（mac arm64）は最新のリリースビルドを `<zip>.sha256` と照合（署名は週次では確かめず、PR の check-mac-ffmpeg と macOS arm64 のリリースのビルドで確かめる） |
 | ミラー | ffmpeg を取得したら、このリポジトリの Release（prerelease）にアセットを置いてから `pins.json` をそのアセットに書き換える。ミラーされていないピンもミラーし、コンポーネントごとに直近 3 版より古いミラーを消す（前述「同梱バイナリのミラー」） |
 | 冪等性 | `bin/pins.json` に差分があるときだけ PR を作成（`peter-evans/create-pull-request`）。検証失敗時は例外で停止し PR を作らない |
 | 対象外 | danmaku2ass（git の SHA 固定のため） |

@@ -464,38 +464,57 @@ def test_k9_minos_above_floor_or_unreadable(
 
 
 @pytest.mark.parametrize(
-    "reply",
-    [(1, "ffmpeg version 9.1\n", "dyld: Library not loaded"), (0, "hello\n", "")],
+    ("reply", "cause"),
+    [
+        (
+            (1, "ffmpeg version 9.1\n", "dyld: Library not loaded"),
+            "::error::スモーク version: 失敗（dyld: Library not loaded）",
+        ),
+        (
+            (0, "hello\n", ""),
+            "::error::スモーク version: 失敗（出力に ffmpeg version が無い）",
+        ),
+    ],
     ids=["nonzero", "no_banner"],
 )
 def test_k10_version_step(
     reply: tuple[int, str, str],
+    cause: str,
     bin_dir: str,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     h = Harness(version=reply)
     assert run_main(h, bin_dir, tmp_path) == 1
-    assert "スモーク version" in errors(capsys)
+    assert cause in errors(capsys).splitlines()
 
 
 # --- K11 コーデックの照合 --------------------------------------------------
 
 
 @pytest.mark.parametrize(
-    ("step", "probe_out"),
-    [("mp4", "mpeg4\naac\n"), ("mp3", "mp2\n"), ("flac", "pcm_s16le\n")],
+    ("step", "probe_out", "cause"),
+    [
+        (
+            "mp4",
+            "mpeg4\naac\n",
+            "コーデックが ['mpeg4', 'aac']（期待 ['h264', 'aac']）",
+        ),
+        ("mp3", "mp2\n", "コーデックが ['mp2']（期待 ['mp3']）"),
+        ("flac", "pcm_s16le\n", "コーデックが ['pcm_s16le']（期待 ['flac']）"),
+    ],
 )
 def test_k11_wrong_codec(
     step: str,
     probe_out: str,
+    cause: str,
     bin_dir: str,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     h = Harness(**{f"probe_{step}": (0, probe_out, "")})
     assert run_main(h, bin_dir, tmp_path) == 1
-    assert f"スモーク {step}" in errors(capsys)
+    assert f"::error::スモーク {step}: {cause}" in errors(capsys).splitlines()
 
 
 def test_k11_probe_failure_is_reported(
@@ -574,7 +593,10 @@ def test_k14_font_trouble_fails(
 ) -> None:
     h = Harness(ass_sub=(0, FRAMES_SUB, stderr))
     assert run_main(h, bin_dir, tmp_path) == 1
-    errors(capsys)
+    err = errors(capsys)
+    assert "::error::スモーク ass: フォントを解決できない（" in err
+    # 原因の行（stderr の末尾）が理由に入る
+    assert stderr.splitlines()[0].strip() in err
 
 
 def test_k14_fontselect_line_is_logged(
@@ -651,7 +673,8 @@ def test_k16_missing_team_id(
 ) -> None:
     h = Harness()
     assert run_main(h, bin_dir, tmp_path, pins=pins) == 1
-    assert "team_id" in errors(capsys)
+    expected = "::error::pins.json の ffmpeg-mac.arm64.team_id が無い"
+    assert expected in errors(capsys).splitlines()
     assert h.calls == []
 
 
