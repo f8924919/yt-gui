@@ -158,6 +158,10 @@
 | Z2 | (6) zip の照合の失敗と取得の失敗を分ける | `scripts/refresh_pins.py` | red（3 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[zip_local_error], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[zip_local_error], test_run_each_arm64_failure_alert_survives_refresh_failure[zip_local_error] | ○ |
 | Z3 | (6) zip の取得の接続失敗 | `scripts/refresh_pins.py` | red（3 件） | test_arm64_failure_skips_arm64_with_one_single_line_alert[zip_connection_failed], test_run_each_arm64_failure_writes_its_alert_and_still_refreshes[zip_connection_failed], test_run_each_arm64_failure_alert_survives_refresh_failure[zip_connection_failed] | ○ |
 
+#### PR の CodeQL への対応（`24ca090`）
+
+PR #432 の CodeQL が、テストの `"https://ffmpeg.martin-riedl.de/" in text` を `py/incomplete-url-substring-sanitization`（high）として 2 件報告した（`tests/test_download_binaries.py:1073`・`tests/test_refresh_pins.py:1764`）。URL の検証ではなく本文の中身の確認なので誤検知だが、比べ方を行・区切り単位の全文に強めて消した（C9 のテスト）。壊す前のコミット `24ca090` で、ビルドスクリプトの URL を変える変異と配布元の URL の前に別のホストを足す変異を、`download_binaries.py`・`refresh_pins.py` のそれぞれに掛け、4 つとも対象のテスト 1 件が FAILED になった（手で掛け、`git checkout --` と `git diff --quiet` で戻した）。
+
 #### 対象の列挙（A8）
 
 - 署名の確認とスモークは macOS arm64 だけに当たる: `tests/test_release_workflow.py` の `test_check_step_runs_only_on_macos_arm64`（`if` が arm64 に限る）と `test_matrix_has_macos_arm64_entry`（matrix に arm64 の要素がある＝0 件でない）。x86_64・win・linux のジョブには当たらない（同じ `if`）。ランナーが arm64 でなければ何もせず失敗する: `test_k2_non_arm64_runner_fails_before_anything`。
