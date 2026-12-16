@@ -9,19 +9,19 @@
 
 ## 進捗
 
-- [ ] C1 入手元の根拠（sha256 の出どころ・Team ID と確かめ方・最低の macOS・構成。値を作った行の引用） — 証跡: 未（Windows で読んだ値は research に記入済み。macOS の `codesign -dv` の出力はドライランの後に足す）
-- [ ] C2 ピンの差し替え（9.1 `1795207104_9.1`・`verify: zip`・ミラーは了承の後） — 証跡: 未
-- [ ] C3 自動追従（`run()` を通す。分岐 (a)〜(j)） — 証跡: 未
-- [ ] C4 失敗の扱い（警告の内容・他のピンは続く・警告ファイルが残る・ワークフローの構造） — 証跡: 未
-- [ ] C5 osxexperts に依存しない（grep の結果・フィクスチャと検査の削除・通信先・週次の green） — 証跡: 未
-- [ ] C6 ミラーの点検の分岐（3 か所を `verify` で分ける・未知の値は例外） — 証跡: 未
-- [ ] C7 ビルドの取得（`verify: zip` で照合・`verify: binary` の経路は残す） — 証跡: 未
-- [ ] C8 署名の確認とスモーク（判定の関数・実物の `codesign` の出力・合否の基準・YAML の順序・Team ID の置き場所・ドライラン） — 証跡: 未
-- [ ] C9 GPL の対応ソースの案内（NOTICES とミラーの本文） — 証跡: 未
-- [ ] C10 PR 本文のまとめ（`_build_summary`・`arm_note`） — 証跡: 未
-- [ ] C11 docs（節の置き換えとリンク・grep・人手の更新・限定句） — 証跡: 未（build.md・research は設計として先に更新済み）
-- [ ] C12 測定器の証跡（変異 → red の表・実物との突き合わせ・対象の列挙） — 証跡: 未
-- [ ] C13 PR での確認（`check-mac-ffmpeg.yml`。paths・macos-latest・取得 → 確認の順。この PR で green） — 証跡: 未
+- [ ] C1 入手元の根拠 — 証跡: research の「追記（2026-12-16・#430）」に Windows で読んだ値を記入済み。macOS の実物の `codesign -dv` は `tests/data/martin_riedl_arm64_9.1/codesign_dv_*.txt`（run 49719152467）。research への反映と `otool -l` の実物は PR の check-mac-ffmpeg の後
+- [x] C2 ピンの差し替え — 証跡: 下の「ミラーの作成とピンの差し替え」。`3a6a32c`
+- [x] C3 自動追従 — 証跡: `tests/test_refresh_pins.py` の `test_arm64_*`・`test_run_*`・`test_main_writes_pins_json_when_arm64_is_taken`。実物の配布元に対して書き込みなしで 1 回実行し「変更なし」（下の記録）
+- [x] C4 失敗の扱い — 証跡: `test_arm64_failure_skips_arm64_with_one_single_line_alert`（28 ケース）・`test_run_arm64_failure_writes_alert_and_still_refreshes`・`test_run_arm64_alert_survives_refresh_failure`・`tests/test_update_binaries_workflow.py`（ステップ名 `Fail if pins need attention`）
+- [ ] C5 osxexperts に依存しない — 証跡: 検査・フィクスチャ・テストは削除済み（`408e8c9`）。通信先は `test_run_talks_only_to_martin_riedl`。grep の結果は PR 本文。**週次の green はマージ後に main で `workflow_dispatch`**
+- [x] C6 ミラーの点検の分岐 — 証跡: `_verify_of` と 3 か所。`test_verify_of_*`・`test_check_mirrors_*verify*`・`test_mirror_unmirrored_*verify*`・`test_mirror_unmirrored_arm64_zip_*`。変異 5a〜5c
+- [x] C7 ビルドの取得 — 証跡: `test_mac_arm64_zip_verify_*`・`test_mac_arm64_unknown_verify_fails_before_any_download`・既存の `verify: binary` のテスト。変異 5d
+- [ ] C8 署名の確認とスモーク — 証跡: `tests/test_check_mac_ffmpeg.py`・`tests/test_release_workflow.py`。リリースのドライラン run 49719152467 の macos-latest arm64 で全検査が通過（下の記録）。ad-hoc の対照と `otool -l` の実物は PR の check-mac-ffmpeg で
+- [x] C9 GPL の対応ソースの案内 — 証跡: `test_third_party_notices_ffmpeg_mac_arm64_points_to_martin_riedl`・`test_mirror_body_mac_arm64_points_to_martin_riedl`。実物のミラー `bin-ffmpeg-mac-arm64-9.1-71a65bb5` の本文も同じ
+- [x] C10 PR 本文のまとめ — 証跡: `test_build_summary_*`（全文で比べる）・`refresh_ffmpeg_mac` の `arm_note` のテスト
+- [ ] C11 docs — 証跡: build.md・research は設計として更新済み。grep の結果は PR 本文
+- [x] C12 測定器の証跡 — 証跡: 下の「証跡」の変異 → red の表（34 個＋追加 4 個）・実物との突き合わせ（`test_arm64_takes_real_martin_riedl_responses`・`test_real_pins_json_arm64_matches_martin_riedl_fixtures`・`test_real_codesign_dv_output_passes_signature_check`）
+- [ ] C13 PR での確認 — 証跡: `tests/test_check_mac_ffmpeg_workflow.py`。この PR での green は PR を出した後
 
 ## 設計（2026-12-16。ユーザー確認と主エージェントの決定）
 
@@ -45,6 +45,33 @@
 - martin-riedl.de の実測（版ごとの URL が残る・リダイレクト・`.sha256`・zip の中身・Team ID・minos・構成）は research の追記と Issue の「入手元」節
 - `Location` の実物は相対パス（`/download/macos/arm64/1795207104_9.1/ffmpeg.zip`）
 - 対応 OS との整合: アプリは macOS 12 以上（`docs/spec/overview.md:50`）。osxexperts 版は minos 13.0 で食い違っていた。martin-riedl.de 版は 12.0
+
+## ミラーの作成とピンの差し替え（2026-12-16）
+
+- ユーザーの了承: 「作ってOK」（2026-12-16、このセッションのチャット）
+- `bin/pins.json` の arm64 を、版ごとの URL `https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/{ffmpeg,ffprobe}.zip` と、配布元の `.sha256` の値に差し替えた。
+  - ffmpeg.zip: `1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1`
+  - ffprobe.zip: `6ef2df5f575042923a28537ab37adf936f28bf3e7b85de23a1447ed447ec1dbd`
+- 手元で `uv run python scripts/refresh_pins.py --mirror-only` を実行した。
+  - 結果の行: `mac-arm64 9.1: ミラーした（bin-ffmpeg-mac-arm64-9.1-71a65bb5。台帳の sha256 と照合）`
+  - 他のコンポーネントは「変更なし」
+- `gh api .../releases/tags/bin-ffmpeg-mac-arm64-9.1-71a65bb5` の結果:
+  - prerelease で、下書きではない。
+  - アセット 2 件の `digest` が上の値と一致し、`state` は `uploaded`（ffmpeg.zip 28623086 バイト・ffprobe.zip 28541295 バイト）。
+- 旧ミラー `bin-ffmpeg-mac-arm64-9.1-b7f34412`（osxexperts 由来）は消していない。
+- コミット `3a6a32c`。差し替え前のピンで `test_real_pins_json_arm64_matches_martin_riedl_fixtures` が `assert 'binary' == 'zip'` で落ちることを確かめた（ピンを一時的に `HEAD` の版に戻して実行し、戻した）。
+
+## 実物での確認（2026-12-16）
+
+- **配布元への追従を書き込みなしで実行**: 実物のピンで `refresh_ffmpeg_mac_arm64` を呼んだ。ミラーにはどの属性に触れても例外にする偽物を渡した。
+  - 結果は `ffmpeg-mac arm64: 9.1（1795207104_9.1。変更なし・martin-riedl.de）`、警告なし。
+- **リリースのドライラン**（`gh workflow run release.yml --ref feature/430-arm64-ffmpeg-source`。run 49719152467・`3a6a32c`）: 全ジョブが success。tag と release は skipped。
+  - macos-latest arm64 の `check_mac_ffmpeg.py` のログ:
+    - 署名 OK（`TeamIdentifier=KU3N25YGLU`、Authority は Developer ID Application: Martin Riedl (KU3N25YGLU) → Developer ID Certification Authority → Apple Root CA）。
+    - arm64 のみ、minos 12.0（ffmpeg・ffprobe とも）。
+    - スモークは version・mp4・mp3・flac・ass のすべてが OK。
+    - `fontselect: (Hiragino Sans, 400, 0) -> /System/Library/Fonts/ヒラギノ角ゴシック W4.ttc, -1, HiraginoSans-W4`
+  - `codesign -dv` の行をフィクスチャ `tests/data/martin_riedl_arm64_9.1/codesign_dv_*.txt` に保存した（ログの接頭辞を除いた行そのもの）。
 
 ## 証跡（2026-12-16）
 
@@ -123,6 +150,22 @@
 | W1 | (8) release.yml の arm64 限定 | `.github/workflows/release.yml` | red（1 件） | test_check_step_runs_only_on_macos_arm64 | ○ |
 | W2 | (8) PR の確認は取得してから | `.github/workflows/check-mac-ffmpeg.yml` | red（1 件） | test_check_step_downloads_and_comes_after_uv_sync | ○ |
 
+
+#### 追加分（ad-hoc の対照・otool の塊のログ。`f48d549`）
+
+リリースのドライラン（run 49719152467）の後に足した判定。
+- 実装前の red（基点 `3a6a32c`）: 6 件が FAILED。`build_version_block` が無い（AttributeError）、otool の行がログに無い、`--negative-control` の 3 本、ワークフローに `--negative-control` が無い。
+- 下の変異は同じハーネスで掛けた。無変異の green は check_mac_ffmpeg 63・そのワークフロー 7。
+
+壊す前のコミット: `f48d549`
+
+| # | 観点 | ファイル | 結果 | 落ちたテスト | 狙ったテストを含む |
+|---|---|---|---|---|---|
+| N1 | (7) 対照: コピーが通ったら失敗 | `scripts/check_mac_ffmpeg.py` | red（1 件） | test_negative_control_fails_when_adhoc_copy_passes | ○ |
+| N2 | (7) 対照: ad-hoc の署名の失敗 | `scripts/check_mac_ffmpeg.py` | red（1 件） | test_negative_control_fails_when_adhoc_signing_fails | ○ |
+| N3 | (7) PR で対照を走らせる | `.github/workflows/check-mac-ffmpeg.yml` | red（1 件） | test_check_step_runs_negative_control | ○ |
+| N4 | (9) otool の塊の終わり | `scripts/check_mac_ffmpeg.py` | red（1 件） | test_build_version_block_is_the_load_command_only | ○ |
+
 ## 訂正ログ
 
 | 日付 | 誤っていた主張 | 正しい事実 | 洗った伝播先 |
@@ -130,11 +173,7 @@
 
 ## 次にやること
 
-1. ユーザーの了承を得て、ミラーを作りピンを差し替える（2 コミット目）
-   - `bin/pins.json` の arm64 を martin-riedl の 9.1 `1795207104_9.1`（`verify: zip`・`team_id`）にする
-   - 手元で `--mirror-only` を実行する
-   - 実物のピンとフィクスチャ（`tests/data/martin_riedl_arm64_9.1/`）の突き合わせのテストを足す
-2. ドライラン（release・check-mac-ffmpeg・update-binaries）→ `codesign -dv` と `otool -l` の実物をフィクスチャに足す
-3. `/verify-gate` → PR（タスクメモの archive を同梱）
+1. `/verify-gate` → PR（PR で check-mac-ffmpeg が走る。ad-hoc の対照の結果と `otool -l` の実物を確かめ、`otool -l` はフィクスチャとテストに足す。C1 の research に macOS の実物の値を足す）
+2. マージ後: main で update-binaries を `workflow_dispatch` し green を確かめる（C5）→ `/finish-task`
 
 訂正ログ: 0 件
