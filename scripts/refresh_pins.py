@@ -1158,6 +1158,12 @@ def _follow_arm64(
         path = os.path.join(zip_dir, f"{tool}.zip")
         try:
             _fetch_verified(bases[tool], path, shas[tool], f"ffmpeg-mac arm64 {tool}")
+        except urllib.error.HTTPError as e:
+            raise _ArmError(f"{tool}: zip を取得できない（HTTP {e.code}）") from None
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            raise _ArmError(
+                f"{tool}: zip を取得できない（{type(e).__name__}）"
+            ) from None
         except RuntimeError:
             raise _ArmError(
                 f"{tool}: zip の sha256 が配布元の .sha256 と合わない、または取得に失敗"
@@ -1205,10 +1211,8 @@ def refresh_ffmpeg_mac_arm64(
         new, status = _follow_arm64(arm_pin, mirror, workdir, sleep)
     except Exception as e:
         hint = _RERUN_HINT
-        if isinstance(e, urllib.error.HTTPError):
-            reason = f"HTTP {e.code}"
-        elif isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
-            # 取り直しても接続できなかった（HTTPError は URLError の下位なので先に扱う）
+        if isinstance(e, (urllib.error.URLError, TimeoutError, ConnectionError)):
+            # 取り直しても接続できなかった（HTTP の失敗は取得した段で _ArmError にする）
             reason = f"接続できない（{type(e).__name__}）"
         elif isinstance(e, _ArmError):
             reason = str(e)

@@ -1972,6 +1972,9 @@ class _MrWorld:
         self.text_calls: list[str] = []
         self.fetch_calls: list[tuple[str, str]] = []
         self.check_fetch = True
+        # URL → 取得（`_fetch_verified`）で送出する例外。取り直し尽くした後の最後の
+        # 例外がそのまま出る（`db._download_verified` の振る舞い）
+        self.fetch_raises: dict[str, BaseException] = {}
         if latest is not None:
             for tool in _TOOLS:
                 self.set_tool(tool, *latest)
@@ -2009,6 +2012,8 @@ class _MrWorld:
 
     def _fetch(self, url, dest, expected, label):
         self.fetch_calls.append((url, expected))
+        if url in self.fetch_raises:
+            raise self.fetch_raises[url]
         content = self.contents.get(url, b"opaque")
         if self.check_fetch and url not in self.contents:
             raise AssertionError(f"想定外の取得: {url}")
@@ -2233,6 +2238,16 @@ def _case_timeout(w, pin):
     w.answers[_latest_url("ffmpeg")] = [TimeoutError("slow")]
 
 
+def _case_zip_http_404(w, pin):
+    url = _mr_url(1799999999, "9.1", "ffmpeg")
+    w.fetch_raises[url] = _http_error(url, 404)
+
+
+def _case_zip_connection_failed(w, pin):
+    url = _mr_url(1799999999, "9.1", "ffprobe")
+    w.fetch_raises[url] = urllib.error.URLError("down")
+
+
 def _case_draft_mirror(w, pin):
     shas = {f"{tool}.zip": w.sha_of(tool, 1799999999, "9.1") for tool in _TOOLS}
     tag = refresh_pins._mirror_tag("mac-arm64", "9.1", shas)
@@ -2279,6 +2294,8 @@ _FAIL_CASES = {
     "draft_mirror": _case_draft_mirror,
     "connection_failed": _case_connection_failed,
     "timeout": _case_timeout,
+    "zip_http_404": _case_zip_http_404,
+    "zip_connection_failed": _case_zip_connection_failed,
 }
 
 # 原因ごとの警告の理由（`arm64 のピンを更新できなかった: <理由>。<再実行の案内>`）。
@@ -2323,6 +2340,8 @@ _FAIL_REASONS = {
     "draft_mirror": "ミラーの作成・照合に失敗",
     "connection_failed": "接続できない（URLError）",
     "timeout": "接続できない（TimeoutError）",
+    "zip_http_404": "ffmpeg: zip を取得できない（HTTP 404）",
+    "zip_connection_failed": "ffprobe: zip を取得できない（URLError）",
 }
 
 
@@ -2336,7 +2355,7 @@ def _expected_alert(case: str) -> str:
 def test_fail_reasons_cover_every_case():
     """期待の表と失敗ケースの一覧が一致する（表の漏れで比べずに通るのを防ぐ）。"""
     assert set(_FAIL_REASONS) == set(_FAIL_CASES)
-    assert len(_FAIL_CASES) == 26
+    assert len(_FAIL_CASES) == 28
 
 
 @pytest.mark.parametrize("case", sorted(_FAIL_CASES))
