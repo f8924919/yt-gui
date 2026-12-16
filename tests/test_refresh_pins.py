@@ -1761,9 +1761,15 @@ def test_mirror_body_mac_arm64_points_to_martin_riedl():
         {"ffmpeg.zip": _mr_url(_ARM_ID, "9.1", "ffmpeg")},
         {"ffmpeg.zip": "1" * 64},
     )
-    assert "https://ffmpeg.martin-riedl.de/" in body
-    assert "https://git.martin-riedl.de/ffmpeg/build-script" in body
-    assert "https://github.com/FFmpeg/FFmpeg/tree/n9.1" in body
+    lines = body.splitlines()
+    assert (
+        "- FFmpeg のその版のソース: https://github.com/FFmpeg/FFmpeg/tree/n9.1" in lines
+    )
+    assert (
+        "- 配布元が示すソースの案内: https://ffmpeg.martin-riedl.de/ "
+        "（ビルドスクリプト: https://git.martin-riedl.de/ffmpeg/build-script 。"
+        "版ごとの commit は配布元が示していない）"
+    ) in lines
     assert "osxexperts" not in body
 
 

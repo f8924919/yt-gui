@@ -1070,8 +1070,17 @@ def test_third_party_notices_ffmpeg_mac_arm64_points_to_martin_riedl(tmp_path):
     out = download_binaries.write_third_party_notices(str(tmp_path))
     with open(out, encoding="utf-8") as fh:
         text = fh.read()
-    assert "https://ffmpeg.martin-riedl.de/" in text
-    assert "https://git.martin-riedl.de/ffmpeg/build-script" in text
+    # 配布元の行を区切りごとに全文で比べる（URL の部分一致にしない）
+    segments = [
+        seg
+        for ln in text.splitlines()
+        if ln.startswith("- 配布元: ")
+        for seg in ln.removeprefix("- 配布元: ").split(" / ")
+    ]
+    assert (
+        "macOS arm64: https://ffmpeg.martin-riedl.de/ "
+        "(build script: https://git.martin-riedl.de/ffmpeg/build-script)"
+    ) in segments
     assert "osxexperts" not in text
 
 
