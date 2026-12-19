@@ -698,7 +698,7 @@ wheels = [
 
 [[package]]
 name = "yt-gui"
-version = "0.8.3"
+version = "0.8.4"
 source = { editable = "." }
 dependencies = [
     { name = "altgraph" },
