@@ -15,7 +15,7 @@ dependencies = [
     "pyinstaller-hooks-contrib==2026.11",
     "pyside6>=6.11.0",
     "setuptools==84.2.1",
-    "yt-dlp==2026.12.6",
+    "yt-dlp==2026.12.12",
     "yt-dlp-ejs==0.9.0",
 ]
 
