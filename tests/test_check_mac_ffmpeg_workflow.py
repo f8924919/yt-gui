@@ -49,7 +49,8 @@ def triggers(workflow: dict[str, Any]) -> dict[str, Any]:
 def job(workflow: dict[str, Any]) -> dict[str, Any]:
     jobs = workflow["jobs"]
     assert len(jobs) == 1, "ジョブが 1 つだけであること"
-    return next(iter(jobs.values()))
+    only: dict[str, Any] = next(iter(jobs.values()))
+    return only
 
 
 def _uses(steps: list[dict[str, Any]], prefix: str) -> str:

@@ -619,7 +619,8 @@ def _build(dl: Downloader, job: JobSpec, tmp_path) -> dict:
 
 
 def _pp(opts: dict, key: str) -> dict:
-    return next(pp for pp in opts["postprocessors"] if pp["key"] == key)
+    found: dict = next(pp for pp in opts["postprocessors"] if pp["key"] == key)
+    return found
 
 
 def test_sponsorblock_disabled_adds_no_pp(downloader, tmp_path) -> None:
