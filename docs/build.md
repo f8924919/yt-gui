@@ -17,7 +17,7 @@ uv run pyinstaller yt-gui.spec
 | deno | `bin/deno[.exe]` | yt-dlp の JavaScript ランタイム（`js_runtimes` オプションで指定） |
 | ffmpeg | `bin/ffmpeg/ffmpeg[.exe]` | 動画結合・音声変換（`ffmpeg_location` で指定） |
 | ffprobe | `bin/ffmpeg/ffprobe[.exe]` | 動画メタデータ取得（`ffmpeg_location` から自動検索される） |
-| danmaku2ass | `bin/danmaku2ass[.exe]` | ニコニコ動画コメント JSON → ASS 字幕変換（オリジナル形式パネルから subprocess 呼び出し） |
+| danmaku2ass | `bin/danmaku2ass[.exe]` | ビリビリの弾幕 XML → ASS 字幕変換。ニコニコのコメント JSON は、アプリ内の変換（[nico_ass.md](arch/nico_ass.md)）が失敗したときだけ使う（`downloader.py` から subprocess 呼び出し） |
 
 `yt-gui.spec` の `binaries` 設定でこれらをバイナリに同梱する。
 

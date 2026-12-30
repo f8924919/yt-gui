@@ -500,7 +500,7 @@ def _download_ffmpeg_linux(machine, ffmpeg_dir, ffmpeg_path, ffprobe_path):
 
 
 # ---------------------------------------------------------------------------
-# danmaku2ass (ニコニコ動画コメント → ASS 字幕変換)
+# danmaku2ass (ビリビリの弾幕 → ASS 字幕変換。ニコニコはアプリ内の変換の失敗時だけ)
 # ---------------------------------------------------------------------------
 # 単一 Python スクリプト danmaku2ass.py を PyInstaller で onefile バイナリ化し
 # bin/ 配下へ配置する。GPL-3.0 ライセンスのため、ffmpeg と同様に同意プロンプト
@@ -628,7 +628,10 @@ COMPONENTS = [
         "homepage": "https://github.com/m13253/danmaku2ass",
         "source": f"{DANMAKU2ASS_REPO} (ref: {DANMAKU2ASS_REF})",
         "distribution": "ソースから PyInstaller でビルドして同梱",
-        "note": "ニコニコ動画コメント JSON → ASS 字幕変換に使用。",
+        "note": (
+            "ビリビリの弾幕（XML）→ ASS 字幕変換に使用。ニコニコ動画コメントは、"
+            "アプリ内の変換が失敗したときだけ使用。"
+        ),
     },
     {
         "name": "Deno",
@@ -734,7 +737,8 @@ def _prompt_danmaku2ass_consent() -> bool:
     print("licensed under the GNU General Public License (GPL) v3.")
     print()
     print("danmaku2ass converts Niconico/Bilibili/AcFun comments to")
-    print("ASS subtitle files (used by the Niconico comments feature).")
+    print("ASS subtitle files (used for Bilibili danmaku, and for Niconico")
+    print("comments only if the built-in conversion fails).")
     print()
     print("Repository: https://github.com/m13253/danmaku2ass")
     print("=" * 60)
